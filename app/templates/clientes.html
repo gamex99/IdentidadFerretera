@@ -1,0 +1,290 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+  <div class="toolbar">
+    <div class="toolbar-group" style="flex:1">
+      <input id="c-q" class="input" style="max-width:300px" placeholder="Buscar cliente por nombre, CUIT, código...">
+      <button type="button" id="chip-deudores" class="chip" onclick="toggleDeudores()">Solo con Deuda</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-sm btn-primary" onclick="openCliModal()">+ Nuevo Cliente</button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>Código</th>
+          <th>Cliente / Localidad</th>
+          <th>CUIT / DNI</th>
+          <th>Cond. IVA</th>
+          <th class="num">Lista</th>
+          <th class="num">Límite Créd.</th>
+          <th class="num">Saldo Cta. Cte.</th>
+          <th>Estado</th>
+          <th>Acciones</th>
+        </tr>
+      </thead>
+      <tbody id="cli-tbody"><tr><td colspan="9" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- MODAL ALTA / EDICION CLIENTE -->
+<div id="modal-cli" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title" id="mc-title">Nuevo Cliente</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cli')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <input type="hidden" id="mc-id">
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Nombre / Razón Social *</label><input id="mc-nom" class="input" data-required="1" maxlength="160"></div>
+        <div class="form-group"><label class="form-label">CUIT / DNI</label><input id="mc-cuit" class="input mono" inputmode="numeric" data-mask="dni-cuit" data-cond-selector="#mc-iva" placeholder="20-12345678-9 o DNI"></div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group"><label class="form-label">Condición IVA (RG 5616)</label>
+          <select id="mc-iva" class="select"><option value="CF">Consumidor Final (5)</option><option value="RI">Responsable Inscripto (1)</option><option value="MT">Monotributo (6)</option><option value="EX">Exento (4)</option><option value="NR">No Categorizado (7)</option></select>
+        </div>
+        <div class="form-group"><label class="form-label">Lista Default</label><select id="mc-lista" class="select"><option value="1">Lista 1</option><option value="2">Lista 2</option><option value="3">Lista 3</option></select></div>
+        <div class="form-group"><label class="form-label">Plazo (días)</label><input id="mc-plazo" type="number" inputmode="numeric" min="0" max="365" data-mask="int" class="input num" value="30"></div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Límite Crédito ($)</label><input id="mc-lim" type="number" inputmode="decimal" min="0" step="0.01" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">WhatsApp (ej: 54911...)</label><input id="mc-wa" class="input" inputmode="tel" data-mask="phone" placeholder="+54 9 11 ..."></div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Domicilio</label><input id="mc-dom" class="input" maxlength="200"></div>
+        <div class="form-group"><label class="form-label">Localidad / Provincia</label><input id="mc-loc" class="input" maxlength="100"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Email</label><input id="mc-email" type="email" class="input" maxlength="120"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-cli')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="saveCliente(this)">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL DETALLE CTA CTE + ANTIGÜEDAD + COBRANZA -->
+<div id="modal-cc" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title" id="cc-title">Cuenta Corriente</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cc')">&times;</button>
+    </div>
+    <div class="modal-body" id="cc-body">Cargando...</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let soloDeudores = false;
+let currentCCData = null;
+
+async function loadClientes() {
+  const q = document.getElementById('c-q').value.trim();
+  const res = await ERP.api(`/api/clientes?q=${encodeURIComponent(q)}&solo_deudores=${soloDeudores}&page_size=200`);
+  const tb = document.getElementById('cli-tbody');
+  if (!res.items.length) {
+    tb.innerHTML = '<tr><td colspan="9" class="empty-state">Sin clientes para mostrar.</td></tr>';
+    return;
+  }
+  tb.innerHTML = res.items.map(c => {
+    const sal = Number(c.saldo_cc || 0);
+    const est = c.en_mora ? '<span class="badge badge-red">En Mora</span>' : (sal > 0 ? '<span class="badge badge-amber">Con Saldo</span>' : '<span class="badge badge-green">Al Día</span>');
+    const waBtn = c.whatsapp
+      ? `<a class="btn btn-xs btn-success" target="_blank" href="${ERP.whatsappLink(c.whatsapp, `Hola ${c.nombre}, te escribimos por tu estado de cuenta corriente. Saldo actual: ${ERP.fmtArs(sal)}.`)}">WA</a>`
+      : '';
+    return `<tr>
+      <td class="mono">${ERP.escapeHtml(c.codigo)}</td>
+      <td><strong>${ERP.escapeHtml(c.nombre)}</strong><div style="font-size:11.5px;color:var(--text-subtle)">${ERP.escapeHtml(c.localidad || '')}</div></td>
+      <td class="mono">${ERP.escapeHtml(c.cuit_dni || '-')}</td>
+      <td><span class="badge badge-slate">${ERP.escapeHtml(c.condicion_iva)}</span></td>
+      <td class="num">L${c.lista_default}</td>
+      <td class="num">${ERP.fmtArs(c.limite_credito)}</td>
+      <td class="num"><strong style="color:${sal > 0 ? 'var(--red)' : 'var(--emerald)'}">${ERP.fmtArs(sal)}</strong></td>
+      <td>${est}</td>
+      <td>
+        <button class="btn btn-xs btn-primary" onclick="openCC(${c.id})">Cta. Cte.</button>
+        ${['admin','encargado'].includes(window.CURRENT_USER.rol) ? `<button class="btn btn-xs" onclick="openCliModal(${c.id})">Editar</button>` : ''}
+        ${waBtn}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function toggleDeudores() {
+  soloDeudores = !soloDeudores;
+  document.getElementById('chip-deudores').classList.toggle('active', soloDeudores);
+  loadClientes();
+}
+
+async function openCliModal(id = null) {
+  document.getElementById('mc-id').value = id || '';
+  document.getElementById('mc-title').textContent = id ? 'Editar Cliente' : 'Nuevo Cliente';
+  if (id) {
+    const d = await ERP.api(`/api/clientes/${id}`);
+    const c = d.cliente;
+    document.getElementById('mc-nom').value = c.nombre;
+    document.getElementById('mc-cuit').value = c.cuit_dni || '';
+    document.getElementById('mc-iva').value = c.condicion_iva;
+    document.getElementById('mc-lista').value = String(c.lista_default);
+    document.getElementById('mc-plazo').value = c.dias_plazo;
+    document.getElementById('mc-lim').value = c.limite_credito;
+    document.getElementById('mc-wa').value = c.whatsapp || '';
+    document.getElementById('mc-dom').value = c.domicilio || '';
+    document.getElementById('mc-loc').value = c.localidad || '';
+    document.getElementById('mc-email').value = c.email || '';
+  } else {
+    ['mc-nom','mc-cuit','mc-wa','mc-dom','mc-loc','mc-email'].forEach(x => document.getElementById(x).value = '');
+    document.getElementById('mc-lim').value = '0';
+    document.getElementById('mc-plazo').value = '30';
+  }
+  ERP.openModal('modal-cli');
+}
+
+async function saveCliente(btn) {
+  if (!ERP.validateContainer('modal-cli')) return;
+  const id = document.getElementById('mc-id').value;
+  const body = {
+    nombre: document.getElementById('mc-nom').value,
+    cuit_dni: document.getElementById('mc-cuit').value,
+    condicion_iva: document.getElementById('mc-iva').value,
+    lista_default: Number(document.getElementById('mc-lista').value),
+    dias_plazo: Number(document.getElementById('mc-plazo').value || 30),
+    limite_credito: document.getElementById('mc-lim').value,
+    whatsapp: document.getElementById('mc-wa').value,
+    domicilio: document.getElementById('mc-dom').value,
+    localidad: document.getElementById('mc-loc').value,
+    email: document.getElementById('mc-email').value,
+  };
+  await ERP.withLoading(btn, async () => {
+    try {
+      await ERP.api(id ? `/api/clientes/${id}` : '/api/clientes', { method: id ? 'PUT' : 'POST', body });
+      ERP.closeModal('modal-cli');
+      ERP.toast('Cliente guardado', 'success');
+      loadClientes();
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function openCC(id) {
+  ERP.openModal('modal-cc');
+  document.getElementById('cc-body').innerHTML = '<div class="empty-state"><span class="spinner"></span> Cargando...</div>';
+  const d = await ERP.api(`/api/clientes/${id}`);
+  currentCCData = d;
+  const c = d.cliente;
+  const ag = d.aging;
+  document.getElementById('cc-title').textContent = `Cta. Cte.: ${c.nombre} (${c.cuit_dni || '-'})`;
+
+  const waHref = c.whatsapp ? ERP.whatsappLink(c.whatsapp, `Hola ${c.nombre}, te compartimos tu saldo actual de Cuenta Corriente: ${ERP.fmtArs(c.saldo_cc)}.`) : '';
+  document.getElementById('cc-body').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+      <div>Saldo Actual: <strong style="font-size:20px;color:${Number(c.saldo_cc) > 0 ? 'var(--red)' : 'var(--emerald)'}" class="tabular">${ERP.fmtArs(c.saldo_cc)}</strong> &nbsp;|&nbsp; Límite: <span class="tabular">${ERP.fmtArs(c.limite_credito)}</span></div>
+      <div style="display:flex;gap:6px">
+        <a class="btn btn-sm" href="/api/clientes/${c.id}/resumen.csv">Exportar CSV</a>
+        ${waHref ? `<a class="btn btn-sm btn-success" target="_blank" href="${waHref}">WhatsApp</a>` : ''}
+      </div>
+    </div>
+
+    <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:14px">
+      <div class="kpi-card"><div class="kpi-label">0 - 30 días</div><div class="kpi-val" style="font-size:16px">${ERP.fmtArs(ag.tramo_0_30)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">31 - 60 días</div><div class="kpi-val" style="font-size:16px;color:var(--amber)">${ERP.fmtArs(ag.tramo_31_60)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">+60 días</div><div class="kpi-val" style="font-size:16px;color:var(--red)">${ERP.fmtArs(ag.tramo_60_plus)}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Interés Mora (${d.tasa_mora_mensual}%/mes)</div><div class="kpi-val" style="font-size:16px;color:var(--red)">${ERP.fmtArs(ag.interes_mora_sugerido)}</div></div>
+    </div>
+
+    <div class="card" style="background:var(--surface-2);margin-bottom:14px">
+      <h4 style="margin:0 0 10px">Registrar Cobranza e Imputar Comprobantes</h4>
+      ${ag.pendientes.length ? `
+        <div class="table-wrap" style="margin-bottom:10px;max-height:150px;overflow-y:auto"><table class="tbl">
+          <thead><tr><th>Comprobante</th><th>Vto</th><th class="num">Días Mora</th><th class="num">Pendiente</th><th class="num">Imputar ($)</th></tr></thead>
+          <tbody>
+            ${ag.pendientes.map(p => `<tr>
+              <td class="mono">${ERP.escapeHtml(p.comprobante_ref)}</td>
+              <td>${ERP.escapeHtml(p.fecha_vto)}</td>
+              <td class="num">${p.dias_vencidos > 0 ? `<span class="badge badge-red">${p.dias_vencidos}d</span>` : '0'}</td>
+              <td class="num">${ERP.fmtArs(p.saldo_pendiente_cbte)}</td>
+              <td class="num"><input type="number" step="0.01" min="0" max="${p.saldo_pendiente_cbte}" class="input input-sm num imp-in" data-cc="${p.id}" placeholder="Auto FIFO" style="width:110px"></td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>` : ''}
+      <div class="grid-3" style="gap:8px">
+        <div class="form-group"><label class="form-label">Medio de Pago</label>
+          <select id="cc-medio" class="select select-sm" onchange="document.getElementById('cc-ch-fields').style.display=this.value==='cheque'?'grid':'none'">
+            <option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="mp">Mercado Pago</option><option value="debito">Débito</option><option value="cheque">Cheque Terceros</option>
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Importe Cobrado ($)</label><input id="cc-monto" type="number" step="0.01" class="input input-sm num" value="${Number(c.saldo_cc) > 0 ? c.saldo_cc : ''}"></div>
+        <div class="form-group"><label class="form-label">Interés Mora ($)</label><input id="cc-mora" type="number" step="0.01" class="input input-sm num" value="${ag.interes_mora_sugerido}"></div>
+      </div>
+      <div id="cc-ch-fields" class="grid-3" style="display:none;gap:8px;margin-top:8px">
+        <input id="cc-ch-banco" class="input input-sm" placeholder="Banco cheque">
+        <input id="cc-ch-num" class="input input-sm mono" placeholder="Nro cheque">
+        <input id="cc-ch-vto" type="date" class="input input-sm">
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+        <input id="cc-obs" class="input input-sm" placeholder="Referencia / observación">
+        <button class="btn btn-sm btn-success" onclick="submitCobranzaCC(${c.id})">Emitir Recibo</button>
+      </div>
+    </div>
+
+    <h4 style="margin:0 0 8px">Movimientos de Cuenta Corriente</h4>
+    <div class="table-wrap" style="max-height:220px;overflow-y:auto"><table class="tbl">
+      <thead><tr><th>Fecha</th><th>Comprobante</th><th class="num">Debe</th><th class="num">Haber</th><th class="num">Saldo</th><th>PDF</th></tr></thead>
+      <tbody>
+        ${d.movimientos.map(m => `<tr>
+          <td>${ERP.escapeHtml(m.fecha.slice(0,10))}</td>
+          <td class="mono">${ERP.escapeHtml(m.comprobante_ref)} <span style="color:var(--text-subtle)">${ERP.escapeHtml(m.observacion || '')}</span></td>
+          <td class="num">${Number(m.debe) > 0 ? ERP.fmtArs(m.debe) : '-'}</td>
+          <td class="num" style="color:var(--emerald)">${Number(m.haber) > 0 ? ERP.fmtArs(m.haber) : '-'}</td>
+          <td class="num"><strong>${ERP.fmtArs(m.saldo_acumulado)}</strong></td>
+          <td>${m.recibo_id ? `<button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/clientes/recibos/${m.recibo_id}/pdf','Recibo ${ERP.escapeHtml(m.comprobante_ref)}')">Recibo</button>` : (m.venta_id ? `<button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${m.venta_id}/pdf/a4','${ERP.escapeHtml(m.comprobante_ref)}')">Cbte</button>` : '')}</td>
+        </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Sin movimientos</td></tr>'}
+      </tbody>
+    </table></div>`;
+}
+
+async function submitCobranzaCC(clienteId) {
+  const monto = document.getElementById('cc-monto').value;
+  if (Number(monto) <= 0) { ERP.toast('Ingresá un importe mayor a 0', 'warning'); return; }
+  const medio = document.getElementById('cc-medio').value;
+  const imps = [];
+  document.querySelectorAll('.imp-in').forEach(i => {
+    if (Number(i.value) > 0) imps.push({ cc_cliente_id: Number(i.dataset.cc), monto: String(i.value) });
+  });
+  const medioObj = { medio, monto: String(monto), referencia: document.getElementById('cc-obs').value };
+  if (medio === 'cheque') {
+    medioObj.cheque = {
+      banco: document.getElementById('cc-ch-banco').value,
+      numero: document.getElementById('cc-ch-num').value,
+      fecha_cobro: document.getElementById('cc-ch-vto').value,
+    };
+  }
+  try {
+    const res = await ERP.api('/api/clientes/cobranzas', { method: 'POST', body: {
+      cliente_id: clienteId,
+      medios: [medioObj],
+      imputaciones: imps.length ? imps : null,
+      interes_mora_manual: document.getElementById('cc-mora').value,
+      observacion: document.getElementById('cc-obs').value,
+    }});
+    ERP.toast(`Recibo ${res.recibo.nro_recibo} registrado`, 'success');
+    ERP.previewPdf(`/api/clientes/recibos/${res.recibo.id}/pdf`, `Recibo ${res.recibo.nro_recibo}`);
+    openCC(clienteId);
+    loadClientes();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('c-q').addEventListener('input', ERP.debounce(loadClientes, 220));
+  loadClientes();
+  const id = new URLSearchParams(window.location.search).get('id');
+  if (id) openCC(Number(id));
+});
+</script>
+{% endblock %}

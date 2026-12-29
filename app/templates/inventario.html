@@ -1,0 +1,379 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="inv-list-view" class="card">
+  <div class="toolbar">
+    <h3 class="card-title">Sesiones de Toma de Inventario Físico</h3>
+    <button type="button" class="btn btn-sm btn-primary" onclick="openNuevaSesion()">+ Nueva Sesión de Conteo</button>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>#</th><th>Sesión / Motivo</th><th>Alcance</th><th>Creada</th><th class="num">Contados</th><th class="num">Con Dif.</th><th class="num">Impacto $</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody id="inv-ses-tbody"><tr><td colspan="9" class="empty-state">Cargando sesiones...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- VISTA ACTIVA DE CONTEO -->
+<div id="inv-active-view" style="display:none">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:8px">
+      <button type="button" class="btn btn-sm" onclick="closeSesionView()">&larr; Sesiones</button>
+      <h3 id="ia-title" style="margin:0">Sesión</h3>
+      <span id="ia-badge"></span>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm" onclick="exportInv('pdf')">Acta PDF</button>
+      <button type="button" class="btn btn-sm" onclick="exportInv('csv')">CSV</button>
+      <button type="button" class="btn btn-sm" onclick="exportInv('xlsx')">Excel</button>
+      {% if user.rol in ('admin', 'encargado') %}
+      <button type="button" id="btn-conciliar" class="btn btn-sm btn-success" onclick="openConciliarModal()">Conciliar y Cerrar</button>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card"><div class="kpi-label">Contados / Alcance</div><div class="kpi-val" id="ik-cont">0 / 0</div><div class="kpi-sub">Pendientes: <strong id="ik-pend">0</strong></div></div>
+    <div class="kpi-card"><div class="kpi-label">Sobrantes</div><div class="kpi-val" style="color:var(--emerald)" id="ik-sobr">0</div><div class="kpi-sub" id="ik-sobr-m">$ 0,00</div></div>
+    <div class="kpi-card"><div class="kpi-label">Faltantes</div><div class="kpi-val" style="color:var(--red)" id="ik-falt">0</div><div class="kpi-sub" id="ik-falt-m">$ 0,00</div></div>
+    <div class="kpi-card"><div class="kpi-label">Impacto Neto (a costo)</div><div class="kpi-val" id="ik-neto">$ 0,00</div><div class="kpi-sub">Valorizado en ARS</div></div>
+  </div>
+
+  <!-- BARRA ULTRARRAPIDA DE CONTEO (PC + CELULAR CON CAMARA) -->
+  <div id="inv-count-box" class="card" style="margin-bottom:14px;background:var(--surface-2)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <strong style="font-size:13.5px">Carga Rápida por Escáner / Buscador</strong>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" id="btn-inv-cam" class="btn btn-xs btn-primary" onclick="toggleInvCamera()">Cámara</button>
+        <button type="button" id="modo-sumar" class="chip active" onclick="setModoCarga('sumar')">Sumar (+)</button>
+        <button type="button" id="modo-reemp" class="chip" onclick="setModoCarga('reemplazar')">Reemplazar</button>
+      </div>
+    </div>
+    <div id="inv-cam-warn" style="display:none;margin-bottom:8px;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:12.5px">
+      Activá HTTPS para habilitar la cámara del celular; mientras tanto usá el buscador rápido o lector Bluetooth.
+    </div>
+    <video id="inv-cam-video" playsinline muted style="display:none;width:100%;max-height:220px;border-radius:8px;background:#000;object-fit:cover;margin-bottom:8px"></video>
+    <div style="display:grid;grid-template-columns:2fr 1fr auto;gap:8px;align-items:center">
+      <input id="ia-scan" class="input" placeholder="Escanear código de barras o buscar producto..." autocomplete="off">
+      <input id="ia-qty" type="number" inputmode="decimal" step="any" min="0" value="1" class="input num" placeholder="Cantidad">
+      <button type="button" class="btn btn-primary" onclick="submitQuickCount()">Registrar</button>
+    </div>
+    <div id="ia-selected-info" style="margin-top:8px;font-size:12.5px;color:var(--text-muted)"></div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <button type="button" class="chip active" onclick="setInvFilter('todos', this)">Todos</button>
+        <button type="button" class="chip" onclick="setInvFilter('pendientes', this)">Pendientes</button>
+        <button type="button" class="chip" onclick="setInvFilter('contados', this)">Ya Contados</button>
+        <button type="button" class="chip" onclick="setInvFilter('diferencias', this)">Con Diferencias</button>
+      </div>
+      <input id="ia-q" class="input input-sm" style="max-width:240px" placeholder="Filtrar tabla...">
+    </div>
+
+    <div class="table-wrap">
+      <table class="tbl">
+        <thead><tr><th>Código / Ubic.</th><th>Producto</th><th class="num">Teórico</th><th class="num">Contado</th><th class="num">Dif.</th><th class="num">Impacto $</th><th>Acción Rápida</th></tr></thead>
+        <tbody id="ia-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL NUEVA SESION -->
+<div id="modal-new-ses" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Nueva Sesión de Inventario</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-new-ses')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Nombre / Motivo *</label><input id="ns-nom" class="input" data-required="1" placeholder="Ej: Conteo Pasillo Bulonería"></div>
+      <div class="form-group"><label class="form-label">Alcance</label>
+        <select id="ns-alc" class="select" onchange="toggleAlcanceFiltro()">
+          <option value="total">Inventario General (Todos)</option>
+          <option value="categoria">Por Categoría / Rubro</option>
+          <option value="ubicacion">Por Ubicación</option>
+          <option value="proveedor">Por Proveedor</option>
+        </select>
+      </div>
+      <div class="form-group" id="ns-filtro-wrap" style="display:none"><label class="form-label">Seleccionar Filtro</label><select id="ns-filtro" class="select"></select></div>
+      <div class="form-group"><label class="form-label">Observaciones</label><input id="ns-obs" class="input"></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-new-ses')">Cancelar</button><button type="button" class="btn btn-primary" onclick="createSesion(this)">Abrir Sesión</button></div>
+  </div>
+</div>
+
+<!-- MODAL CONCILIACION -->
+<div id="modal-conciliar" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Conciliar y Cerrar Inventario</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-conciliar')">&times;</button></div>
+    <div class="modal-body">
+      <div id="conc-summary" style="margin-bottom:12px"></div>
+      <div class="form-group"><label class="form-label">Observaciones de cierre</label><input id="conc-obs" class="input" placeholder="Aprobado por encargado..."></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-conciliar')">Cancelar</button><button type="button" class="btn btn-success" onclick="submitConciliar(this)">Confirmar Ajuste de Stock</button></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const INV = { sesionId: null, sesion: null, filtro: 'todos', modo: 'sumar', selectedProd: null, catalogos: {}, lastResumen: null };
+
+async function initInventario() {
+  INV.catalogos = await ERP.api('/api/productos/catalogos');
+  loadSesiones();
+  document.getElementById('ia-q').addEventListener('input', ERP.debounce(loadSesionDetail, 220));
+  document.getElementById('ia-scan').addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      await lookupInvProduct(e.target.value.trim());
+    }
+  });
+}
+
+async function loadSesiones() {
+  const res = await ERP.api('/api/inventario/sesiones');
+  document.getElementById('inv-ses-tbody').innerHTML = res.items.map(s => `<tr>
+    <td class="mono">#${s.id}</td>
+    <td><strong>${ERP.escapeHtml(s.nombre)}</strong></td>
+    <td><span class="badge badge-slate">${ERP.escapeHtml(s.alcance.toUpperCase())}</span></td>
+    <td>${ERP.escapeHtml(s.creada_en.slice(0,16))}</td>
+    <td class="num">${s.total_contados}</td>
+    <td class="num">${s.con_diferencias}</td>
+    <td class="num"><strong>${ERP.fmtArs(s.impacto_neto)}</strong></td>
+    <td>${ERP.estadoBadge(s.estado)}</td>
+    <td>
+      <button class="btn btn-xs btn-primary" onclick="openSesion(${s.id})">${s.estado === 'abierta' ? 'Contar' : 'Ver'}</button>
+      <button class="btn btn-xs" onclick="ERP.previewPdf('/api/inventario/sesiones/${s.id}/export/pdf','Acta Inventario #${s.id}')">PDF</button>
+    </td>
+  </tr>`).join('') || '<tr><td colspan="9" class="empty-state">Creá tu primera sesión de conteo físico.</td></tr>';
+}
+
+function openNuevaSesion() {
+  document.getElementById('ns-nom').value = '';
+  document.getElementById('ns-alc').value = 'total';
+  toggleAlcanceFiltro();
+  ERP.openModal('modal-new-ses');
+}
+
+function toggleAlcanceFiltro() {
+  const alc = document.getElementById('ns-alc').value;
+  const wrap = document.getElementById('ns-filtro-wrap');
+  const sel = document.getElementById('ns-filtro');
+  if (alc === 'total') { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'flex';
+  const map = { categoria: [INV.catalogos.categorias, 'nombre'], ubicacion: [INV.catalogos.ubicaciones, 'codigo'], proveedor: [INV.catalogos.proveedores, 'razon_social'] };
+  const [arr, lbl] = map[alc] || [[], 'nombre'];
+  sel.innerHTML = arr.map(x => `<option value="${x.id}">${ERP.escapeHtml(x[lbl])}</option>`).join('');
+}
+
+async function createSesion(btn) {
+  if (!ERP.validateContainer('modal-new-ses')) return;
+  const alc = document.getElementById('ns-alc').value;
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/inventario/sesiones', { method: 'POST', body: {
+        nombre: document.getElementById('ns-nom').value,
+        alcance: alc,
+        filtro_id: alc === 'total' ? null : Number(document.getElementById('ns-filtro').value || 0),
+        observaciones: document.getElementById('ns-obs').value,
+      }});
+      ERP.closeModal('modal-new-ses');
+      openSesion(res.sesion.id);
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function openSesion(id) {
+  INV.sesionId = id;
+  document.getElementById('inv-list-view').style.display = 'none';
+  document.getElementById('inv-active-view').style.display = 'block';
+  await loadSesionDetail();
+  document.getElementById('ia-scan').focus();
+}
+
+function closeSesionView() {
+  stopInvCamera();
+  INV.sesionId = null;
+  document.getElementById('inv-active-view').style.display = 'none';
+  document.getElementById('inv-list-view').style.display = 'block';
+  loadSesiones();
+}
+
+let invCamStream = null, invCamTimer = null;
+async function toggleInvCamera() {
+  if (invCamStream) { stopInvCamera(); return; }
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    document.getElementById('inv-cam-warn').style.display = 'block';
+    return;
+  }
+  try {
+    invCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const vid = document.getElementById('inv-cam-video');
+    vid.srcObject = invCamStream;
+    vid.style.display = 'block';
+    await vid.play();
+    document.getElementById('btn-inv-cam').textContent = 'Detener Cámara';
+    if ('BarcodeDetector' in window) {
+      const det = new BarcodeDetector({ formats: ['ean_13','ean_8','code_128','code_39','qr_code'] });
+      let lastCode = '', lastAt = 0;
+      invCamTimer = setInterval(async () => {
+        if (!invCamStream) return;
+        try {
+          const codes = await det.detect(vid);
+          if (codes.length) {
+            const val = codes[0].rawValue;
+            const now = Date.now();
+            if (val && (val !== lastCode || now - lastAt > 2000)) {
+              lastCode = val; lastAt = now;
+              document.getElementById('ia-scan').value = val;
+              await lookupInvProduct(val);
+            }
+          }
+        } catch (_) {}
+      }, 350);
+    }
+  } catch (err) { ERP.toast('No se pudo abrir la cámara: ' + err.message, 'error'); }
+}
+
+function stopInvCamera() {
+  if (invCamTimer) { clearInterval(invCamTimer); invCamTimer = null; }
+  if (invCamStream) { invCamStream.getTracks().forEach(t => t.stop()); invCamStream = null; }
+  const vid = document.getElementById('inv-cam-video');
+  if (vid) { vid.srcObject = null; vid.style.display = 'none'; }
+  const btn = document.getElementById('btn-inv-cam');
+  if (btn) btn.textContent = 'Cámara';
+}
+
+function setModoCarga(m) {
+  INV.modo = m;
+  document.getElementById('modo-sumar').classList.toggle('active', m === 'sumar');
+  document.getElementById('modo-reemp').classList.toggle('active', m === 'reemplazar');
+}
+
+function setInvFilter(f, btn) {
+  INV.filtro = f;
+  btn.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  btn.classList.add('active');
+  loadSesionDetail();
+}
+
+async function loadSesionDetail() {
+  if (!INV.sesionId) return;
+  const q = document.getElementById('ia-q').value.trim();
+  const d = await ERP.api(`/api/inventario/sesiones/${INV.sesionId}?filtro=${INV.filtro}&q=${encodeURIComponent(q)}`);
+  INV.sesion = d.sesion;
+  INV.lastResumen = d.resumen;
+  const isOpen = d.sesion.estado === 'abierta';
+
+  document.getElementById('ia-title').textContent = `#${d.sesion.id} — ${d.sesion.nombre}`;
+  document.getElementById('ia-badge').innerHTML = ERP.estadoBadge(d.sesion.estado);
+  document.getElementById('inv-count-box').style.display = isOpen ? 'block' : 'none';
+  const bc = document.getElementById('btn-conciliar');
+  if (bc) bc.style.display = isOpen ? 'inline-flex' : 'none';
+
+  document.getElementById('ik-cont').textContent = `${d.resumen.contados} / ${d.resumen.total_alcance}`;
+  document.getElementById('ik-pend').textContent = d.resumen.pendientes;
+  document.getElementById('ik-sobr').textContent = d.resumen.sobrantes;
+  document.getElementById('ik-sobr-m').textContent = ERP.fmtArs(d.resumen.impacto_sobrantes);
+  document.getElementById('ik-falt').textContent = d.resumen.faltantes;
+  document.getElementById('ik-falt-m').textContent = ERP.fmtArs(d.resumen.impacto_faltantes);
+  document.getElementById('ik-neto').textContent = ERP.fmtArs(d.resumen.impacto_neto);
+
+  document.getElementById('ia-tbody').innerHTML = d.items.map(it => {
+    const teo = it.ya_contado ? it.stock_teorico_snapshot : it.stock;
+    const diff = it.ya_contado ? Number(it.diferencia) : 0;
+    const dColor = diff > 0 ? 'var(--emerald)' : (diff < 0 ? 'var(--red)' : 'inherit');
+    return `<tr>
+      <td class="mono"><strong>${ERP.escapeHtml(it.codigo)}</strong><div style="font-size:11px;color:var(--text-subtle)">Ubic: ${ERP.escapeHtml(it.ubicacion_codigo || '-')}</div></td>
+      <td>${ERP.escapeHtml(it.nombre)} <span class="badge badge-slate">${ERP.escapeHtml(it.unidad)}</span></td>
+      <td class="num">${ERP.fmtQty(teo)}</td>
+      <td class="num"><strong>${it.ya_contado ? ERP.fmtQty(it.cantidad_contada) : '<span style="color:var(--text-subtle)">Pend.</span>'}</strong></td>
+      <td class="num" style="color:${dColor};font-weight:700">${it.ya_contado ? (diff > 0 ? '+' : '') + ERP.fmtQty(diff) : '-'}</td>
+      <td class="num" style="color:${dColor}">${it.ya_contado ? ERP.fmtArs(it.impacto_valorizado) : '-'}</td>
+      <td>${isOpen ? `<div style="display:flex;gap:4px">
+        <input type="number" inputmode="decimal" step="${it.permite_decimal ? '0.01' : '1'}" min="0" class="input input-sm num" style="width:76px" id="rowq-${it.id}" value="${it.ya_contado ? it.cantidad_contada : it.stock}">
+        <button class="btn btn-xs btn-primary" onclick="countRow(${it.id})">OK</button>
+      </div>` : '<span class="badge badge-slate">Cerrado</span>'}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty-state">Sin artículos para este filtro.</td></tr>';
+}
+
+async function lookupInvProduct(q) {
+  if (!q) return;
+  const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
+  if (!res.items.length) { ERP.toast('Producto no encontrado', 'warning'); return; }
+  const p = res.items[0];
+  INV.selectedProd = p;
+  document.getElementById('ia-selected-info').innerHTML = `Seleccionado: <strong>${ERP.escapeHtml(p.codigo)} - ${ERP.escapeHtml(p.nombre)}</strong> · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} · Stock Teórico: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>`;
+  document.getElementById('ia-qty').focus();
+  document.getElementById('ia-qty').select();
+}
+
+async function submitQuickCount() {
+  if (!INV.selectedProd) {
+    await lookupInvProduct(document.getElementById('ia-scan').value.trim());
+    if (!INV.selectedProd) return;
+  }
+  const qty = document.getElementById('ia-qty').value;
+  try {
+    const res = await ERP.api(`/api/inventario/sesiones/${INV.sesionId}/contar`, { method: 'POST', body: {
+      producto_id: INV.selectedProd.producto_id,
+      cantidad: String(qty),
+      modo_carga: INV.modo,
+    }});
+    ERP.toast(`Contado ${INV.selectedProd.codigo}: ${ERP.fmtQty(res.conteo.cantidad_contada)}`, 'success');
+    INV.selectedProd = null;
+    document.getElementById('ia-scan').value = '';
+    document.getElementById('ia-qty').value = '1';
+    document.getElementById('ia-selected-info').textContent = '';
+    await loadSesionDetail();
+    document.getElementById('ia-scan').focus();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function countRow(prodId) {
+  const val = document.getElementById(`rowq-${prodId}`).value;
+  try {
+    await ERP.api(`/api/inventario/sesiones/${INV.sesionId}/contar`, { method: 'POST', body: {
+      producto_id: prodId, cantidad: String(val), modo_carga: 'reemplazar',
+    }});
+    ERP.toast('Conteo guardado', 'success', 1600);
+    loadSesionDetail();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function openConciliarModal() {
+  const r = INV.lastResumen;
+  document.getElementById('conc-summary').innerHTML = `
+    <p style="margin-top:0">Se actualizará el stock real de todos los artículos contados con diferencia y se registrará en movimientos de stock y auditoría.</p>
+    <div class="table-wrap"><table class="tbl"><tbody>
+      <tr><td>Artículos contados</td><td class="num"><strong>${r.contados}</strong></td></tr>
+      <tr><td>Con sobrante</td><td class="num" style="color:var(--emerald)">${r.sobrantes} (${ERP.fmtArs(r.impacto_sobrantes)})</td></tr>
+      <tr><td>Con faltante</td><td class="num" style="color:var(--red)">${r.faltantes} (${ERP.fmtArs(r.impacto_faltantes)})</td></tr>
+      <tr><td><strong>Impacto Neto Valorizado</strong></td><td class="num"><strong>${ERP.fmtArs(r.impacto_neto)}</strong></td></tr>
+    </tbody></table></div>`;
+  ERP.openModal('modal-conciliar');
+}
+
+async function submitConciliar(btn) {
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api(`/api/inventario/sesiones/${INV.sesionId}/conciliar`, { method: 'POST', body: {
+        observaciones: document.getElementById('conc-obs').value,
+      }});
+      ERP.closeModal('modal-conciliar');
+      ERP.toast(`Inventario conciliado: ${res.ajustados} ajustes aplicados`, 'success', 5000);
+      loadSesionDetail();
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+function exportInv(fmt) {
+  const url = `/api/inventario/sesiones/${INV.sesionId}/export/${fmt}`;
+  if (fmt === 'pdf') ERP.previewPdf(url, `Acta Inventario #${INV.sesionId}`);
+  else window.open(url, '_blank');
+}
+
+document.addEventListener('DOMContentLoaded', initInventario);
+</script>
+{% endblock %}

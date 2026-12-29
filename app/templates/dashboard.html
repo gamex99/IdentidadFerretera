@@ -1,0 +1,226 @@
+{% extends "base.html" %}
+{% block head_extra %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="kpi-grid" id="dash-kpis">
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Ventas Hoy</span><span class="badge badge-green" id="kpi-cant-hoy">0 cbtes</span></div>
+    <div class="kpi-val" id="kpi-ventas-hoy">$ 0,00</div>
+    <div class="kpi-sub">Mes actual: <strong class="tabular" id="kpi-ventas-mes">$ 0,00</strong></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Margen Real Mes</span><span class="badge badge-blue" id="kpi-margen-pct">0%</span></div>
+    <div class="kpi-val" id="kpi-margen">$ 0,00</div>
+    <div class="kpi-sub">Neto sobre costo histórico</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Efectivo en Caja</span><span id="kpi-caja-badge" class="badge badge-slate">-</span></div>
+    <div class="kpi-val" id="kpi-caja">$ 0,00</div>
+    <div class="kpi-sub"><a href="/pos" style="color:var(--primary);text-decoration:none;font-weight:600">Ir a Mostrador / Control de Caja &rarr;</a></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Deuda Cta. Cte.</span><span class="badge badge-amber" id="kpi-deudores-cnt">0 clientes</span></div>
+    <div class="kpi-val" id="kpi-deuda">$ 0,00</div>
+    <div class="kpi-sub"><a href="/clientes" style="color:var(--primary);text-decoration:none;font-weight:600">Gestionar cobranzas &rarr;</a></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Stock Crítico</span><span class="badge badge-red" id="kpi-stock-badge">Alerta</span></div>
+    <div class="kpi-val" id="kpi-stock-cnt">0</div>
+    <div class="kpi-sub"><a href="/productos?stock_bajo=1" style="color:var(--red);text-decoration:none;font-weight:600">Ver reposición sugerida &rarr;</a></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label"><span>Cheques Vencen 48h</span><span class="badge badge-amber" id="kpi-ch-cnt">0</span></div>
+    <div class="kpi-val" id="kpi-ch-tot">$ 0,00</div>
+    <div class="kpi-sub"><a href="/tesoreria" style="color:var(--primary);text-decoration:none;font-weight:600">Ver cartera de cheques &rarr;</a></div>
+  </div>
+</div>
+
+<div class="grid-12" style="margin-bottom:16px">
+  <div class="card col-8">
+    <div class="card-header">
+      <h3 class="card-title">Evolución de Ventas (Últimos 30 días)</h3>
+      <button type="button" class="btn btn-sm" onclick="loadDashboard()">Actualizar</button>
+    </div>
+    <div class="chart-box">
+      <canvas id="chart-30d"></canvas>
+    </div>
+  </div>
+  <div class="card col-4">
+    <div class="card-header">
+      <h3 class="card-title">Ventas por Medio de Pago (Mes)</h3>
+    </div>
+    <div class="chart-box">
+      <canvas id="chart-medios"></canvas>
+    </div>
+  </div>
+</div>
+
+<div class="grid-12">
+  <div class="card col-6">
+    <div class="card-header">
+      <h3 class="card-title">Top 10 Productos (30 días)</h3>
+      <a href="/reportes" class="btn btn-xs">Ver reportes</a>
+    </div>
+    <div class="table-wrap">
+      <table class="tbl">
+        <thead><tr><th>Código</th><th>Producto</th><th class="num">Cant.</th><th class="num">Total</th></tr></thead>
+        <tbody id="tb-top-prods"><tr><td colspan="4" class="empty-state">Cargando...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card col-6">
+    <div class="card-header">
+      <h3 class="card-title">Alertas Rápidas: Reposición &amp; Deudores</h3>
+      <div style="display:flex;gap:6px">
+        <a href="/productos?stock_bajo=1" class="btn btn-xs">Stock Bajo</a>
+        <a href="/clientes" class="btn btn-xs">Cta. Cte.</a>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:12px">
+      <div>
+        <div style="font-size:11.5px;font-weight:700;color:var(--red);margin-bottom:6px;text-transform:uppercase">Stock Crítico</div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead><tr><th>SKU</th><th>Producto</th><th class="num">Stock</th><th class="num">Mín.</th></tr></thead>
+            <tbody id="tb-stock-crit"><tr><td colspan="4" class="empty-state">Sin alertas</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:11.5px;font-weight:700;color:var(--amber);margin-bottom:6px;text-transform:uppercase">Principales Deudores</div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead><tr><th>Cliente</th><th class="num">Saldo</th><th class="num">Límite</th><th>Acción</th></tr></thead>
+            <tbody id="tb-deudores"><tr><td colspan="4" class="empty-state">Sin deudores</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let chart30 = null;
+let chartMedios = null;
+
+async function loadDashboard() {
+  try {
+    const d = await ERP.api('/api/dashboard/summary');
+    const k = d.kpis;
+    document.getElementById('kpi-ventas-hoy').textContent = ERP.fmtArs(k.ventas_hoy);
+    document.getElementById('kpi-cant-hoy').textContent = `${k.cant_ventas_hoy} cbtes`;
+    document.getElementById('kpi-ventas-mes').textContent = ERP.fmtArs(k.ventas_mes);
+    document.getElementById('kpi-margen').textContent = ERP.fmtArs(k.margen_real_mes);
+    document.getElementById('kpi-margen-pct').textContent = `${k.margen_pct_mes}%`;
+    document.getElementById('kpi-caja').textContent = ERP.fmtArs(k.efectivo_caja);
+    const cb = document.getElementById('kpi-caja-badge');
+    cb.textContent = k.caja_abierta ? 'Abierta' : 'Cerrada';
+    cb.className = `badge ${k.caja_abierta ? 'badge-green' : 'badge-slate'}`;
+
+    document.getElementById('kpi-deuda').textContent = ERP.fmtArs(k.deuda_cta_cte);
+    document.getElementById('kpi-deudores-cnt').textContent = `${k.deudores_count} clientes`;
+    document.getElementById('kpi-stock-cnt').textContent = `${k.stock_critico_count} arts.`;
+    document.getElementById('kpi-ch-cnt').textContent = `${k.cheques_48h_count} ch.`;
+    document.getElementById('kpi-ch-tot').textContent = ERP.fmtArs(k.cheques_48h_total);
+
+    // Top products
+    const tp = document.getElementById('tb-top-prods');
+    tp.innerHTML = d.top_productos.length
+      ? d.top_productos.map(p => `<tr>
+          <td class="mono">${ERP.escapeHtml(p.codigo)}</td>
+          <td>${ERP.escapeHtml(p.descripcion)}</td>
+          <td class="num">${ERP.fmtQty(p.cantidad)}</td>
+          <td class="num"><strong>${ERP.fmtArs(p.total)}</strong></td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty-state">Aún no hay ventas registradas en los últimos 30 días.</td></tr>';
+
+    // Stock critico
+    const sc = document.getElementById('tb-stock-crit');
+    sc.innerHTML = d.stock_critico.length
+      ? d.stock_critico.slice(0, 5).map(p => `<tr>
+          <td class="mono">${ERP.escapeHtml(p.codigo)}</td>
+          <td>${ERP.escapeHtml(p.nombre)}</td>
+          <td class="num" style="color:var(--red);font-weight:700">${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</td>
+          <td class="num">${ERP.fmtQty(p.stock_minimo)}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty-state">Stock saludable en todos los artículos.</td></tr>';
+
+    // Deudores
+    const td = document.getElementById('tb-deudores');
+    td.innerHTML = d.deudores_top.length
+      ? d.deudores_top.slice(0, 5).map(c => `<tr>
+          <td><strong>${ERP.escapeHtml(c.nombre)}</strong></td>
+          <td class="num" style="color:var(--red);font-weight:700">${ERP.fmtArs(c.saldo_cc)}</td>
+          <td class="num">${ERP.fmtArs(c.limite_credito)}</td>
+          <td><a class="btn btn-xs btn-primary" href="/clientes?id=${c.id}">Cobrar</a></td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty-state">Sin clientes con saldo pendiente.</td></tr>';
+
+    renderCharts(d);
+  } catch (err) {
+    ERP.toast(err.message, 'error');
+  }
+}
+
+function renderCharts(d) {
+  if (typeof Chart === 'undefined') return;
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const gridColor = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)';
+  const textColor = isDark ? '#CBD5E1' : '#475569';
+
+  const ctx1 = document.getElementById('chart-30d').getContext('2d');
+  if (chart30) chart30.destroy();
+  chart30 = new Chart(ctx1, {
+    type: 'bar',
+    data: {
+      labels: d.chart_30d.labels,
+      datasets: [{
+        label: 'Ventas ($)',
+        data: d.chart_30d.values,
+        backgroundColor: 'rgba(29, 78, 216, 0.82)',
+        borderRadius: 4,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: textColor, maxTicksLimit: 10 } },
+        y: { grid: { color: gridColor }, ticks: { color: textColor } }
+      }
+    }
+  });
+
+  const ctx2 = document.getElementById('chart-medios').getContext('2d');
+  if (chartMedios) chartMedios.destroy();
+  const hasM = d.chart_medios.values.some(v => v > 0);
+  chartMedios = new Chart(ctx2, {
+    type: 'doughnut',
+    data: {
+      labels: hasM ? d.chart_medios.labels.map(x => x.toUpperCase()) : ['Sin datos'],
+      datasets: [{
+        data: hasM ? d.chart_medios.values : [1],
+        backgroundColor: hasM
+          ? ['#059669', '#1D4ED8', '#F59E0B', '#6366F1', '#EC4899', '#DC2626', '#14B8A6']
+          : ['#CBD5E1'],
+        borderWidth: 0
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', labels: { color: textColor, boxWidth: 12 } } }
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', loadDashboard);
+window.addEventListener('themechange', loadDashboard);
+</script>
+{% endblock %}

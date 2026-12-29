@@ -1,0 +1,617 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kpi-grid">
+  <div class="kpi-card">
+    <div class="kpi-label">Stock Valorizado (Costo ARS)</div>
+    <div class="kpi-val" id="res-val-costo">$ 0,00</div>
+    <div class="kpi-sub">Moneda: <strong>ARS ($ Peso Argentino)</strong></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Stock Valorizado (Venta L1)</div>
+    <div class="kpi-val" style="color:var(--emerald)" id="res-val-venta">$ 0,00</div>
+    <div class="kpi-sub">Artículos listados: <strong id="res-total-cnt">0</strong></div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Alertas Stock Bajo</div>
+    <div class="kpi-val" style="color:var(--red)" id="res-bajo-cnt">0</div>
+    <div class="kpi-sub"><button type="button" class="btn btn-xs" onclick="toggleChip('stock_bajo')">Filtrar críticos</button></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="toolbar">
+    <div class="toolbar-group" style="flex:1;min-width:240px">
+      <input id="p-q" class="input" style="max-width:300px" placeholder="Buscar por código, barras, nombre...">
+      <select id="p-cat" class="select" style="max-width:170px"><option value="">Todas las categorías</option></select>
+      <select id="p-marca" class="select" style="max-width:150px"><option value="">Todas las marcas</option></select>
+      <button type="button" id="chip-tipo-all" class="chip active" onclick="setTipoFilter('', this)">Todos</button>
+      <button type="button" id="chip-tipo-prod" class="chip" onclick="setTipoFilter('producto', this)">Productos</button>
+      <button type="button" id="chip-tipo-serv" class="chip" onclick="setTipoFilter('servicio', this)">Servicios</button>
+      <button type="button" id="chip-bajo" class="chip" onclick="toggleChip('stock_bajo')">Stock Bajo</button>
+      <button type="button" id="chip-repo" class="chip" onclick="toggleChip('solo_reposicion')">Reposición</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-sm" onclick="openLabelsModal()">Etiquetas PDF</button>
+      {% if user.rol in ('admin', 'encargado') %}
+      <button type="button" class="btn btn-sm" onclick="openBulkModal()">Aumento Masivo</button>
+      <button type="button" class="btn btn-sm" onclick="openImportModal()">Importar Excel/CSV</button>
+      <button type="button" id="btn-del-ejemplos" class="btn btn-sm btn-warning" style="display:none" onclick="deleteEjemplos()">Eliminar Ejemplos</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="openProdModal()">+ Nuevo Producto</button>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th style="width:32px"><input type="checkbox" id="chk-all-prods" onchange="toggleAllChk(this.checked)"></th>
+          <th class="sortable" onclick="setSort('codigo')">Código</th>
+          <th class="sortable" onclick="setSort('nombre')">Producto / Ubicación</th>
+          <th>Rubro / Marca</th>
+          <th class="num sortable" onclick="setSort('stock')">Stock</th>
+          <th class="num sortable" onclick="setSort('costo_neto')">Costo</th>
+          <th class="num sortable" onclick="setSort('precio_l1')">Precio L1</th>
+          <th class="num">L2 / L3</th>
+          <th>Acciones</th>
+        </tr>
+      </thead>
+      <tbody id="prod-tbody"><tr><td colspan="9" class="empty-state"><span class="spinner"></span> Cargando...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+    <span id="prod-page-info" style="font-size:12.5px;color:var(--text-subtle)"></span>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="btn btn-sm" id="btn-prev" onclick="changePage(-1)">Anterior</button>
+      <button type="button" class="btn btn-sm" id="btn-next" onclick="changePage(1)">Siguiente</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CREAR / EDITAR PRODUCTO -->
+<div id="modal-prod" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title" id="mp-title">Nuevo Producto</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-prod')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="mp-id">
+      <div class="grid-2" style="gap:10px;margin-bottom:10px">
+        <div class="form-group">
+          <label class="form-label">Tipo de Ítem *</label>
+          <select id="mp-tipo-item" class="select" onchange="toggleTipoItemFields()">
+            <option value="producto">Producto Físico (controla stock)</option>
+            <option value="servicio">Servicio Frecuente (sin stock: flete, corte, mano de obra)</option>
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Código Interno *</label><input id="mp-cod" class="input mono" data-mask="code" data-required="1" maxlength="40"></div>
+      </div>
+      <div class="grid-2" style="gap:10px">
+        <div class="form-group"><label class="form-label">Código de Barras</label><input id="mp-bar" class="input mono" data-mask="code" maxlength="40"></div>
+        <div class="form-group"><label class="form-label">Cód. Proveedor</label><input id="mp-cprov" class="input mono" data-mask="code" maxlength="40"></div>
+      </div>
+      <div class="form-group" style="margin-top:10px"><label class="form-label">Nombre del Producto / Servicio *</label><input id="mp-nom" class="input" data-required="1" maxlength="160"></div>
+      <div class="grid-3" style="gap:10px;margin-top:10px">
+        <div class="form-group"><label class="form-label">Categoría</label><select id="mp-cat" class="select"></select></div>
+        <div class="form-group"><label class="form-label">Marca</label><select id="mp-marca" class="select"></select></div>
+        <div class="form-group" id="mp-ubic-wrap"><label class="form-label">Ubicación Estantería</label><select id="mp-ubic" class="select"></select></div>
+      </div>
+      <div class="grid-3" style="gap:10px;margin-top:10px">
+        <div class="form-group"><label class="form-label">Unidad</label>
+          <select id="mp-uni" class="select"><option value="U">Unidad (U)</option><option value="M">Metro (M)</option><option value="KG">Kilogramo (KG)</option><option value="L">Litro (L)</option><option value="CJA">Caja (CJA)</option><option value="BOL">Bolsa (BOL)</option><option value="PAQ">Paquete (PAQ)</option></select>
+        </div>
+        <div class="form-group" id="mp-dec-wrap"><label class="form-label">Admite Decimales</label>
+          <select id="mp-dec" class="select"><option value="0">No (solo enteros)</option><option value="1">Sí (ej: 1.50 m/kg)</option></select>
+        </div>
+        <div class="form-group"><label class="form-label">Alícuota IVA</label>
+          <select id="mp-iva" class="select"><option value="21">21%</option><option value="10.5">10.5%</option><option value="27">27%</option><option value="5">5%</option><option value="2.5">2.5%</option><option value="0">0% Exento</option></select>
+        </div>
+      </div>
+      <div id="mp-stock-section" class="grid-3" style="gap:10px;margin-top:10px">
+        <div class="form-group"><label class="form-label">Stock Actual</label><input id="mp-stk" type="number" inputmode="decimal" min="0" step="any" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Stock Mínimo</label><input id="mp-smin" type="number" inputmode="decimal" min="0" step="any" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Punto de Pedido</label><input id="mp-pped" type="number" inputmode="decimal" min="0" step="any" class="input num" value="0"></div>
+      </div>
+      <div class="grid-2" style="gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+        <div class="form-group"><label class="form-label">Costo Neto (ARS $)</label><input id="mp-costo" type="number" inputmode="decimal" min="0" step="0.0001" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Proveedor Habitual</label><select id="mp-prov" class="select"></select></div>
+      </div>
+      <div class="grid-3" style="gap:10px;margin-top:10px">
+        <div class="form-group"><label class="form-label">Margen L1 % / Precio L1 (ARS)</label><div style="display:flex;gap:4px"><input id="mp-m1" type="number" inputmode="decimal" min="0" max="1000" step="0.5" class="input num" value="45" style="width:72px"><input id="mp-p1" type="number" inputmode="decimal" min="0" step="0.01" class="input num" placeholder="Auto"></div></div>
+        <div class="form-group"><label class="form-label">Margen L2 % / Precio L2 (ARS)</label><div style="display:flex;gap:4px"><input id="mp-m2" type="number" inputmode="decimal" min="0" max="1000" step="0.5" class="input num" value="35" style="width:72px"><input id="mp-p2" type="number" inputmode="decimal" min="0" step="0.01" class="input num" placeholder="Auto"></div></div>
+        <div class="form-group"><label class="form-label">Margen L3 % / Precio L3 (ARS)</label><div style="display:flex;gap:4px"><input id="mp-m3" type="number" inputmode="decimal" min="0" max="1000" step="0.5" class="input num" value="25" style="width:72px"><input id="mp-p3" type="number" inputmode="decimal" min="0" step="0.01" class="input num" placeholder="Auto"></div></div>
+      </div>
+
+      <!-- Presentaciones -->
+      <div id="mp-pres-section" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <strong style="font-size:13px">Presentaciones (Cajas / Rollos con factor de conversión)</strong>
+          <button type="button" class="btn btn-xs" onclick="addPresRow()">+ Presentación</button>
+        </div>
+        <div id="mp-pres-list" style="display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-prod')">Cancelar</button>
+      <button type="button" id="btn-save-prod" class="btn btn-primary" onclick="saveProd(this)">Guardar Producto</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL AJUSTE STOCK + HISTORIAL -->
+<div id="modal-ajuste" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title" id="aj-title">Ajuste de Stock</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-ajuste')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="aj-id">
+      <div class="grid-3" style="gap:8px;margin-bottom:10px">
+        <div class="form-group"><label class="form-label">Tipo</label><select id="aj-tipo" class="select"><option value="ingreso">Ingreso (+)</option><option value="egreso">Egreso (-)</option><option value="ajuste">Fijar Stock Exacto</option></select></div>
+        <div class="form-group"><label class="form-label">Cantidad</label><input id="aj-qty" type="number" step="any" class="input num"></div>
+        <div class="form-group"><label class="form-label">Motivo</label><input id="aj-mot" class="input" placeholder="Inventario / rotura"></div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" onclick="submitAjuste()">Aplicar Movimiento</button>
+      <h4 style="margin:14px 0 8px">Últimos Movimientos</h4>
+      <div class="table-wrap" style="max-height:240px;overflow-y:auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Tipo</th><th class="num">Cant</th><th class="num">Nuevo</th><th>Motivo</th></tr></thead><tbody id="aj-hist"></tbody></table></div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL ACTUALIZACION MASIVA + REVERTIR -->
+<div id="modal-bulk" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title">Actualización Masiva de Precios</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-bulk')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="grid-3" style="gap:10px">
+        <div class="form-group"><label class="form-label">Tipo de Ajuste</label><select id="bk-tipo" class="select"><option value="porcentaje">Porcentaje sobre precios ARS (%)</option></select></div>
+        <div class="form-group"><label class="form-label">Porcentaje (%)</label><input id="bk-val" type="number" step="0.01" class="input num" placeholder="Ej: 10"></div>
+        <div class="form-group"><label class="form-label">Descripción</label><input id="bk-desc" class="input" placeholder="Ej: Lista Bulonería Mayo"></div>
+      </div>
+      <div class="grid-3" style="gap:10px;margin-top:10px">
+        <div class="form-group"><label class="form-label">Filtrar Categoría</label><select id="bk-cat" class="select"></select></div>
+        <div class="form-group"><label class="form-label">Filtrar Marca</label><select id="bk-marca" class="select"></select></div>
+        <div class="form-group"><label class="form-label">Filtrar Proveedor</label><select id="bk-prov" class="select"></select></div>
+      </div>
+      <div style="margin-top:12px;text-align:right">
+        <button type="button" class="btn btn-primary" onclick="submitBulk()">Aplicar Actualización</button>
+      </div>
+      <h4 style="margin:16px 0 8px">Historial de Aumentos (Revertibles)</h4>
+      <div class="table-wrap" style="max-height:220px;overflow-y:auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Descripción</th><th>Tipo</th><th class="num">Valor</th><th class="num">Arts.</th><th>Acción</th></tr></thead><tbody id="bk-hist"></tbody></table></div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL IMPORTAR EXCEL/CSV -->
+<div id="modal-import" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title">Importar Productos (Excel .xlsx / CSV)</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-import')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p style="margin-top:0;font-size:12.5px;color:var(--text-subtle)">Columnas soportadas (valores en ARS): <code>codigo, codigo_barras, nombre, categoria, marca, unidad, costo_neto, margen_l1, precio_l1, iva_alicuota, stock, stock_minimo</code></p>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px">
+        <input type="file" id="imp-file" accept=".csv,.xlsx" class="input">
+        <button type="button" class="btn btn-primary" onclick="previewImport()">Previsualizar</button>
+      </div>
+      <div id="imp-preview-box"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-import')">Cerrar</button>
+      <button type="button" id="btn-imp-confirm" class="btn btn-success" disabled onclick="confirmImport()">Confirmar Importación</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL ETIQUETAS CODIGO DE BARRAS -->
+<div id="modal-labels" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">Generar Etiquetas con Código de Barras</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-labels')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <p style="margin:0;font-size:13px">Productos seleccionados: <strong id="lbl-count">0</strong></p>
+      <div class="form-group"><label class="form-label">Formato de Hoja / Rollo</label>
+        <select id="lbl-fmt" class="select"><option value="a4">Hoja A4 (3x7 etiquetas)</option><option value="80mm">Rollo Térmico 80mm</option><option value="58mm">Rollo Térmico 58mm</option></select>
+      </div>
+      <div class="form-group"><label class="form-label">Copias por producto</label><input id="lbl-copias" type="number" min="1" max="50" value="1" class="input num"></div>
+      <div class="form-group"><label class="form-label">Lista de Precio</label><select id="lbl-lista" class="select"><option value="1">Lista 1</option><option value="2">Lista 2</option><option value="3">Lista 3</option></select></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-labels')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitLabels()">Generar PDF</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const ST = { page: 1, pageSize: 30, sortBy: 'nombre', sortDir: 'asc', tipo_item: '', stock_bajo: false, solo_reposicion: false, catalogos: {}, importRows: [], selectedIds: new Set() };
+const CAN_EDIT = ['admin', 'encargado'].includes(window.CURRENT_USER.rol);
+
+async function initProductos() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('q')) document.getElementById('p-q').value = params.get('q');
+  if (params.get('stock_bajo') === '1') { ST.stock_bajo = true; document.getElementById('chip-bajo').classList.add('active'); }
+
+  const cat = await ERP.api('/api/productos/catalogos');
+  ST.catalogos = cat;
+  fillSelect('p-cat', cat.categorias, 'id', 'nombre', 'Todas las categorías');
+  fillSelect('p-marca', cat.marcas, 'id', 'nombre', 'Todas las marcas');
+  fillSelect('mp-cat', cat.categorias, 'id', 'nombre', '-- Sin categoría --');
+  fillSelect('mp-marca', cat.marcas, 'id', 'nombre', '-- Sin marca --');
+  fillSelect('mp-ubic', cat.ubicaciones, 'id', 'codigo', '-- Sin ubicación --');
+  fillSelect('mp-prov', cat.proveedores, 'id', 'razon_social', '-- Sin proveedor --');
+  fillSelect('bk-cat', cat.categorias, 'id', 'nombre', 'Todas');
+  fillSelect('bk-marca', cat.marcas, 'id', 'nombre', 'Todas');
+  fillSelect('bk-prov', cat.proveedores, 'id', 'razon_social', 'Todos');
+
+  document.getElementById('p-q').addEventListener('input', ERP.debounce(() => { ST.page = 1; loadProductos(); }, 220));
+  document.getElementById('p-cat').addEventListener('change', () => { ST.page = 1; loadProductos(); });
+  document.getElementById('p-marca').addEventListener('change', () => { ST.page = 1; loadProductos(); });
+  loadProductos();
+}
+
+function fillSelect(id, arr, vk, lk, emptyLabel) {
+  const s = document.getElementById(id);
+  if (!s) return;
+  s.innerHTML = `<option value="">${emptyLabel}</option>` + (arr || []).map(x => `<option value="${x[vk]}">${ERP.escapeHtml(x[lk])}</option>`).join('');
+}
+
+function setTipoFilter(val, btn) {
+  ST.tipo_item = val;
+  ['chip-tipo-all','chip-tipo-prod','chip-tipo-serv'].forEach(id => document.getElementById(id).classList.remove('active'));
+  btn.classList.add('active');
+  ST.page = 1;
+  loadProductos();
+}
+
+function toggleTipoItemFields() {
+  const isServ = document.getElementById('mp-tipo-item').value === 'servicio';
+  document.getElementById('mp-stock-section').style.display = isServ ? 'none' : 'grid';
+  document.getElementById('mp-ubic-wrap').style.display = isServ ? 'none' : 'flex';
+  document.getElementById('mp-pres-section').style.display = isServ ? 'none' : 'block';
+  document.getElementById('mp-dec-wrap').style.display = isServ ? 'none' : 'flex';
+}
+
+function toggleChip(key) {
+  ST[key] = !ST[key];
+  document.getElementById(key === 'stock_bajo' ? 'chip-bajo' : 'chip-repo').classList.toggle('active', ST[key]);
+  ST.page = 1;
+  loadProductos();
+}
+
+function setSort(col) {
+  if (ST.sortBy === col) ST.sortDir = ST.sortDir === 'asc' ? 'desc' : 'asc';
+  else { ST.sortBy = col; ST.sortDir = 'asc'; }
+  loadProductos();
+}
+
+function changePage(delta) {
+  ST.page = Math.max(1, ST.page + delta);
+  loadProductos();
+}
+
+async function loadProductos() {
+  const qs = new URLSearchParams({
+    q: document.getElementById('p-q').value.trim(),
+    tipo_item: ST.tipo_item,
+    categoria_id: document.getElementById('p-cat').value,
+    marca_id: document.getElementById('p-marca').value,
+    stock_bajo: ST.stock_bajo ? 'true' : 'false',
+    solo_reposicion: ST.solo_reposicion ? 'true' : 'false',
+    sort_by: ST.sortBy,
+    sort_dir: ST.sortDir,
+    page: ST.page,
+    page_size: ST.pageSize,
+  });
+  for (const [k, v] of [...qs.entries()]) { if (!v) qs.delete(k); }
+  try {
+    const res = await ERP.api(`/api/productos?${qs.toString()}`);
+    document.getElementById('res-val-costo').textContent = ERP.fmtArs(res.resumen.stock_valorizado_costo);
+    document.getElementById('res-val-venta').textContent = ERP.fmtArs(res.resumen.stock_valorizado_venta);
+    document.getElementById('res-bajo-cnt').textContent = res.resumen.stock_bajo_count;
+    document.getElementById('res-total-cnt').textContent = res.total;
+    const delEj = document.getElementById('btn-del-ejemplos');
+    if (delEj) delEj.style.display = res.resumen.ejemplos_count > 0 ? 'inline-flex' : 'none';
+
+    const tb = document.getElementById('prod-tbody');
+    if (!res.items.length) {
+      tb.innerHTML = '<tr><td colspan="9" class="empty-state">No se encontraron productos con estos filtros.</td></tr>';
+    } else {
+      tb.innerHTML = res.items.map(p => {
+        const isServ = (p.tipo_item || 'producto') === 'servicio';
+        const stkBadge = !isServ && p.stock_bajo ? '<span class="badge badge-red">Bajo</span>' : '';
+        const repoBadge = !isServ && Number(p.sugerencia_reposicion) > 0 ? `<div style="font-size:11px;color:var(--amber)">Pedir: ${ERP.fmtQty(p.sugerencia_reposicion)}</div>` : '';
+        const servBadge = isServ ? '<span class="badge badge-blue">SERVICIO</span>' : '';
+        const presTxt = !isServ && (p.presentaciones || []).length ? `<span class="badge badge-slate">${p.presentaciones.length} pres.</span>` : '';
+        return `<tr>
+          <td><input type="checkbox" class="prod-chk" value="${p.id}" ${ST.selectedIds.has(p.id) ? 'checked' : ''} onchange="toggleProdChk(${p.id}, this.checked)"></td>
+          <td class="mono"><strong>${ERP.escapeHtml(p.codigo)}</strong><div style="font-size:11px;color:var(--text-subtle)">${ERP.escapeHtml(p.codigo_barras || '')}</div></td>
+          <td><strong>${ERP.escapeHtml(p.nombre)}</strong> ${servBadge} ${presTxt}
+            <div style="font-size:11.5px;color:var(--text-subtle)">${isServ ? 'Sin control de stock' : `Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')}`} | IVA ${p.iva_alicuota}%</div>
+          </td>
+          <td>${ERP.escapeHtml(p.categoria_nombre || '-')}<div style="font-size:11.5px;color:var(--text-subtle)">${ERP.escapeHtml(p.marca_nombre || '')}</div></td>
+          <td class="num">${isServ ? '<span class="badge badge-blue">SERV</span>' : `<strong style="color:${p.stock_bajo ? 'var(--red)' : 'inherit'}">${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong> ${stkBadge}${repoBadge}`}</td>
+          <td class="num">${ERP.fmtArs(p.costo_ars)}</td>
+          <td class="num"><strong>${ERP.fmtArs(p.precio_l1)}</strong></td>
+          <td class="num" style="font-size:12px;color:var(--text-subtle)">${ERP.fmtArs(p.precio_l2)}<br>${ERP.fmtArs(p.precio_l3)}</td>
+          <td>
+            ${CAN_EDIT ? `<button class="btn btn-xs" onclick="openProdModal(${p.id})">Editar</button>${isServ ? '' : ` <button class="btn btn-xs" onclick="openAjusteModal(${p.id}, '${ERP.escapeHtml(p.nombre)}')">Stock</button>`}` : '<span class="badge badge-slate">Lectura</span>'}
+          </td>
+        </tr>`;
+      }).join('');
+    }
+    const maxPage = Math.max(1, Math.ceil(res.total / ST.pageSize));
+    document.getElementById('prod-page-info').textContent = `Página ${ST.page} de ${maxPage} (${res.total} artículos)`;
+    document.getElementById('btn-prev').disabled = ST.page <= 1;
+    document.getElementById('btn-next').disabled = ST.page >= maxPage;
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function toggleProdChk(id, checked) {
+  if (checked) ST.selectedIds.add(id); else ST.selectedIds.delete(id);
+}
+function toggleAllChk(checked) {
+  document.querySelectorAll('.prod-chk').forEach(c => { c.checked = checked; toggleProdChk(Number(c.value), checked); });
+}
+
+function addPresRow(pr = {}) {
+  const wrap = document.getElementById('mp-pres-list');
+  const div = document.createElement('div');
+  div.className = 'pres-row';
+  div.style.cssText = 'display:grid;grid-template-columns:1.5fr 0.7fr 0.8fr 1.2fr 0.9fr auto;gap:6px;align-items:center';
+  div.innerHTML = `
+    <input class="input input-sm pr-nom" placeholder="Ej: Caja x 100" value="${ERP.escapeHtml(pr.nombre || '')}">
+    <input class="input input-sm pr-uni" placeholder="CJA" value="${ERP.escapeHtml(pr.unidad || 'CJA')}">
+    <input type="number" step="any" class="input input-sm num pr-fac" placeholder="Factor" value="${ERP.escapeHtml(pr.factor_conversion || '1')}">
+    <input class="input input-sm mono pr-bar" placeholder="Cód. Barras" value="${ERP.escapeHtml(pr.codigo_barras || '')}">
+    <input type="number" step="0.01" class="input input-sm num pr-ovr" placeholder="Precio (opt)" value="${ERP.escapeHtml(pr.precio_override || '')}">
+    <button type="button" class="btn btn-xs btn-ghost" style="color:var(--red)" onclick="this.parentElement.remove()">&times;</button>`;
+  wrap.appendChild(div);
+}
+
+async function openProdModal(id = null) {
+  document.getElementById('mp-id').value = id || '';
+  document.getElementById('mp-title').textContent = id ? 'Editar Producto' : 'Nuevo Producto';
+  document.getElementById('mp-pres-list').innerHTML = '';
+  if (id) {
+    const p = await ERP.api(`/api/productos/${id}`);
+    document.getElementById('mp-tipo-item').value = p.tipo_item || 'producto';
+    document.getElementById('mp-cod').value = p.codigo;
+    document.getElementById('mp-bar').value = p.codigo_barras || '';
+    document.getElementById('mp-cprov').value = p.codigo_proveedor || '';
+    document.getElementById('mp-nom').value = p.nombre;
+    document.getElementById('mp-cat').value = p.categoria_id || '';
+    document.getElementById('mp-marca').value = p.marca_id || '';
+    document.getElementById('mp-ubic').value = p.ubicacion_id || '';
+    document.getElementById('mp-prov').value = p.proveedor_id || '';
+    document.getElementById('mp-uni').value = p.unidad;
+    document.getElementById('mp-dec').value = String(p.permite_decimal || 0);
+    document.getElementById('mp-iva').value = String(Number(p.iva_alicuota));
+    document.getElementById('mp-stk').value = p.stock;
+    document.getElementById('mp-stk').disabled = true;
+    document.getElementById('mp-smin').value = p.stock_minimo;
+    document.getElementById('mp-pped').value = p.punto_pedido;
+    document.getElementById('mp-costo').value = p.costo_neto;
+    document.getElementById('mp-m1').value = p.margen_l1;
+    document.getElementById('mp-m2').value = p.margen_l2;
+    document.getElementById('mp-m3').value = p.margen_l3;
+    document.getElementById('mp-p1').value = p.precio_l1;
+    document.getElementById('mp-p2').value = p.precio_l2;
+    document.getElementById('mp-p3').value = p.precio_l3;
+    (p.presentaciones || []).forEach(addPresRow);
+  } else {
+    document.getElementById('mp-tipo-item').value = 'producto';
+    ['mp-cod','mp-bar','mp-cprov','mp-nom','mp-p1','mp-p2','mp-p3'].forEach(x => document.getElementById(x).value = '');
+    ['mp-cat','mp-marca','mp-ubic','mp-prov'].forEach(x => document.getElementById(x).value = '');
+    document.getElementById('mp-stk').disabled = false;
+    document.getElementById('mp-stk').value = '0';
+    document.getElementById('mp-smin').value = '5';
+    document.getElementById('mp-pped').value = '10';
+    document.getElementById('mp-costo').value = '0';
+  }
+  toggleTipoItemFields();
+  ERP.openModal('modal-prod');
+}
+
+async function saveProd(btn) {
+  if (!ERP.validateContainer('modal-prod')) return;
+  const id = document.getElementById('mp-id').value;
+  const pres = [...document.querySelectorAll('#mp-pres-list .pres-row')].map(r => ({
+    nombre: r.querySelector('.pr-nom').value,
+    unidad: r.querySelector('.pr-uni').value || 'CJA',
+    factor_conversion: r.querySelector('.pr-fac').value || '1',
+    codigo_barras: r.querySelector('.pr-bar').value,
+    precio_override: r.querySelector('.pr-ovr').value,
+  })).filter(x => x.nombre.trim());
+
+  const body = {
+    tipo_item: document.getElementById('mp-tipo-item').value,
+    codigo: document.getElementById('mp-cod').value,
+    codigo_barras: document.getElementById('mp-bar').value,
+    codigo_proveedor: document.getElementById('mp-cprov').value,
+    nombre: document.getElementById('mp-nom').value,
+    categoria_id: document.getElementById('mp-cat').value ? Number(document.getElementById('mp-cat').value) : null,
+    marca_id: document.getElementById('mp-marca').value ? Number(document.getElementById('mp-marca').value) : null,
+    ubicacion_id: document.getElementById('mp-ubic').value ? Number(document.getElementById('mp-ubic').value) : null,
+    proveedor_id: document.getElementById('mp-prov').value ? Number(document.getElementById('mp-prov').value) : null,
+    unidad: document.getElementById('mp-uni').value,
+    permite_decimal: Number(document.getElementById('mp-dec').value),
+    iva_alicuota: document.getElementById('mp-iva').value,
+    stock: document.getElementById('mp-stk').value,
+    stock_minimo: document.getElementById('mp-smin').value,
+    punto_pedido: document.getElementById('mp-pped').value,
+    moneda_costo: 'ARS',
+    costo_neto: document.getElementById('mp-costo').value,
+    margen_l1: document.getElementById('mp-m1').value,
+    margen_l2: document.getElementById('mp-m2').value,
+    margen_l3: document.getElementById('mp-m3').value,
+    precio_l1: document.getElementById('mp-p1').value || null,
+    precio_l2: document.getElementById('mp-p2').value || null,
+    precio_l3: document.getElementById('mp-p3').value || null,
+    presentaciones: pres,
+  };
+  await ERP.withLoading(btn, async () => {
+    try {
+      await ERP.api(id ? `/api/productos/${id}` : '/api/productos', { method: id ? 'PUT' : 'POST', body });
+      ERP.closeModal('modal-prod');
+      ERP.toast(id ? 'Producto actualizado' : 'Producto creado', 'success');
+      loadProductos();
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function openAjusteModal(id, nombre) {
+  document.getElementById('aj-id').value = id;
+  document.getElementById('aj-title').textContent = `Stock: ${nombre}`;
+  document.getElementById('aj-qty').value = '';
+  document.getElementById('aj-mot').value = '';
+  const d = await ERP.api(`/api/productos/${id}`);
+  document.getElementById('aj-hist').innerHTML = (d.movimientos || []).map(m => `<tr>
+    <td>${ERP.escapeHtml(m.created_at.slice(0,16))}</td>
+    <td><span class="badge badge-slate">${ERP.escapeHtml(m.tipo)}</span></td>
+    <td class="num">${ERP.fmtQty(m.cantidad)}</td>
+    <td class="num"><strong>${ERP.fmtQty(m.stock_nuevo)}</strong></td>
+    <td>${ERP.escapeHtml(m.motivo)}</td>
+  </tr>`).join('') || '<tr><td colspan="5" class="empty-state">Sin movimientos</td></tr>';
+  ERP.openModal('modal-ajuste');
+}
+
+async function submitAjuste() {
+  const id = document.getElementById('aj-id').value;
+  try {
+    await ERP.api(`/api/productos/${id}/ajuste-stock`, { method: 'POST', body: {
+      tipo: document.getElementById('aj-tipo').value,
+      cantidad: document.getElementById('aj-qty').value,
+      motivo: document.getElementById('aj-mot').value,
+    }});
+    ERP.toast('Stock ajustado', 'success');
+    ERP.closeModal('modal-ajuste');
+    loadProductos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function openBulkModal() {
+  const res = await ERP.api('/api/productos/historial-precios');
+  document.getElementById('bk-hist').innerHTML = res.items.map(h => `<tr>
+    <td>${ERP.escapeHtml(h.created_at.slice(0,16))}</td>
+    <td>${ERP.escapeHtml(h.descripcion)}</td>
+    <td>${ERP.escapeHtml(h.tipo_cambio)}</td>
+    <td class="num">${ERP.escapeHtml(h.valor_aplicado)}</td>
+    <td class="num">${h.cantidad_productos}</td>
+    <td>${h.revertido ? '<span class="badge badge-slate">Revertido</span>' : `<button class="btn btn-xs btn-warning" onclick="revertirBulk(${h.id})">Revertir</button>`}</td>
+  </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Sin historial</td></tr>';
+  ERP.openModal('modal-bulk');
+}
+
+async function submitBulk() {
+  try {
+    const res = await ERP.api('/api/productos/actualizacion-masiva', { method: 'POST', body: {
+      descripcion: document.getElementById('bk-desc').value,
+      tipo_cambio: document.getElementById('bk-tipo').value,
+      valor: document.getElementById('bk-val').value,
+      categoria_id: document.getElementById('bk-cat').value ? Number(document.getElementById('bk-cat').value) : null,
+      marca_id: document.getElementById('bk-marca').value ? Number(document.getElementById('bk-marca').value) : null,
+      proveedor_id: document.getElementById('bk-prov').value ? Number(document.getElementById('bk-prov').value) : null,
+    }});
+    ERP.toast(`Precios actualizados en ${res.actualizados} productos`, 'success');
+    openBulkModal();
+    loadProductos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function revertirBulk(id) {
+  const ok = await ERP.confirmDialog({ title: 'Revertir Precios', message: '¿Restaurar los precios anteriores a esta actualización masiva?', confirmText: 'Revertir', danger: true });
+  if (!ok) return;
+  try {
+    await ERP.api(`/api/productos/historial-precios/${id}/revertir`, { method: 'POST' });
+    ERP.toast('Precios revertidos', 'success');
+    openBulkModal();
+    loadProductos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function deleteEjemplos() {
+  const ok = await ERP.confirmDialog({ title: 'Eliminar Productos de Ejemplo', message: 'Se eliminarán todos los artículos de muestra cargados inicialmente.', confirmText: 'Eliminar', danger: true });
+  if (!ok) return;
+  try {
+    const res = await ERP.api('/api/productos/ejemplos', { method: 'DELETE' });
+    ERP.toast(`Eliminados ${res.eliminados} productos de ejemplo`, 'success');
+    loadProductos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function openImportModal() {
+  ST.importRows = [];
+  document.getElementById('imp-preview-box').innerHTML = '';
+  document.getElementById('btn-imp-confirm').disabled = true;
+  ERP.openModal('modal-import');
+}
+
+async function previewImport() {
+  const f = document.getElementById('imp-file').files[0];
+  if (!f) { ERP.toast('Elegí un archivo .csv o .xlsx', 'warning'); return; }
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const res = await ERP.api('/api/productos/importar/preview', { method: 'POST', body: fd });
+    ST.importRows = res.preview;
+    document.getElementById('btn-imp-confirm').disabled = !(res.validas > 0);
+    document.getElementById('imp-preview-box').innerHTML = `
+      <p style="font-size:12.5px">Filas detectadas: <strong>${res.total_filas}</strong> | Válidas: <strong style="color:var(--emerald)">${res.validas}</strong> | Con errores: <strong style="color:var(--red)">${res.invalidas}</strong></p>
+      <div class="table-wrap" style="max-height:240px;overflow-y:auto"><table class="tbl"><thead><tr><th>#</th><th>SKU</th><th>Nombre</th><th>Un</th><th class="num">Costo</th><th class="num">Stock</th><th>Validación</th></tr></thead><tbody>
+        ${res.preview.slice(0, 60).map(r => `<tr>
+          <td class="mono">${r.fila}</td>
+          <td class="mono">${ERP.escapeHtml(r.codigo)}</td>
+          <td>${ERP.escapeHtml(r.nombre)}</td>
+          <td>${ERP.escapeHtml(r.unidad)}</td>
+          <td class="num">${ERP.escapeHtml(r.costo_neto)}</td>
+          <td class="num">${ERP.escapeHtml(r.stock)}</td>
+          <td>${r.valido ? '<span class="badge badge-green">OK</span>' : `<span class="badge badge-red" title="${ERP.escapeHtml((r.errores||[]).join(' | '))}">${ERP.escapeHtml((r.errores||['Error'])[0])}</span>`}</td>
+        </tr>`).join('')}
+      </tbody></table></div>`;
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function confirmImport() {
+  try {
+    const res = await ERP.api('/api/productos/importar/confirmar', { method: 'POST', body: { rows: ST.importRows } });
+    ERP.toast(`Importación lista: ${res.creados} creados, ${res.actualizados} actualizados`, 'success');
+    ERP.closeModal('modal-import');
+    loadProductos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function openLabelsModal() {
+  if (!ST.selectedIds.size) { ERP.toast('Marcá la casilla de al menos un producto en la tabla', 'warning'); return; }
+  document.getElementById('lbl-count').textContent = ST.selectedIds.size;
+  ERP.openModal('modal-labels');
+}
+
+async function submitLabels() {
+  const copias = Number(document.getElementById('lbl-copias').value || 1);
+  const items = [...ST.selectedIds].map(id => ({ producto_id: id, copias }));
+  try {
+    const res = await ERP.api('/api/productos/etiquetas/pdf', {
+      method: 'POST',
+      body: { items, formato: document.getElementById('lbl-fmt').value, lista: Number(document.getElementById('lbl-lista').value) }
+    });
+    const blob = await res.blob();
+    window.open(URL.createObjectURL(blob), '_blank');
+    ERP.closeModal('modal-labels');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+document.addEventListener('DOMContentLoaded', initProductos);
+</script>
+{% endblock %}

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="tabs">
+  <button type="button" class="tab-btn active" onclick="setDocTab('PRESUP', this)">Presupuestos</button>
+  <button type="button" class="tab-btn" onclick="setDocTab('REMITO', this)">Remitos X</button>
+  <button type="button" class="tab-btn" onclick="setDocTab('A,B,C,X,NC,ND', this)">Facturas &amp; Notas de Crédito</button>
+</div>
+
+<div class="card">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <input id="d-q" class="input input-sm" style="width:240px" placeholder="Buscar Nro o Cliente...">
+      <input id="d-desde" type="date" class="input input-sm">
+      <input id="d-hasta" type="date" class="input input-sm">
+      <button type="button" class="btn btn-sm" onclick="loadDocs()">Filtrar</button>
+    </div>
+    <div class="toolbar-group">
+      <a href="/pos" class="btn btn-sm btn-primary">+ Nuevo desde Mostrador</a>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>Número</th><th>Tipo</th><th>Fecha</th><th>Vencimiento</th><th>Cliente</th><th class="num">Total</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody id="doc-tbody"><tr><td colspan="8" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentTipo = 'PRESUP';
+
+function setDocTab(t, btn) {
+  currentTipo = t;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  loadDocs();
+}
+
+async function loadDocs() {
+  const qs = new URLSearchParams({
+    tipo: currentTipo,
+    q: document.getElementById('d-q').value.trim(),
+    desde: document.getElementById('d-desde').value,
+    hasta: document.getElementById('d-hasta').value,
+    page_size: 100,
+  });
+  const res = await ERP.api(`/api/ventas?${qs.toString()}`);
+  document.getElementById('doc-tbody').innerHTML = res.items.map(v => `<tr>
+    <td class="mono"><strong>${ERP.escapeHtml(v.numero_completo)}</strong></td>
+    <td><span class="badge badge-blue">${ERP.escapeHtml(v.tipo)}</span></td>
+    <td>${ERP.escapeHtml(v.fecha.slice(0,16))}</td>
+    <td>${ERP.escapeHtml(v.fecha_vto || '-')}</td>
+    <td>${ERP.escapeHtml(v.cliente_nombre)}</td>
+    <td class="num"><strong>${ERP.fmtArs(v.total)}</strong></td>
+    <td>${ERP.estadoBadge(v.estado)}</td>
+    <td>
+      <button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/a4','${ERP.escapeHtml(v.numero_completo)} A4')">A4</button>
+      <button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/80mm','${ERP.escapeHtml(v.numero_completo)} 80mm')">80mm</button>
+      ${(v.tipo === 'PRESUP' && v.estado === 'pendiente') ? `<a class="btn btn-xs btn-success" href="/pos?load_doc=${v.id}">Facturar en POS</a>` : ''}
+    </td>
+  </tr>`).join('') || '<tr><td colspan="8" class="empty-state">No hay documentos en esta categoría.</td></tr>';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const q = new URLSearchParams(window.location.search).get('q');
+  if (q) {
+    document.getElementById('d-q').value = q;
+    currentTipo = 'A,B,C,X,NC,ND,PRESUP,REMITO';
+  }
+  loadDocs();
+});
+</script>
+{% endblock %}

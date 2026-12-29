@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kpi-grid" id="tes-cuentas-cards"></div>
+
+<div class="tabs">
+  <button type="button" class="tab-btn active" onclick="switchTesTab('movs', this)">Movimientos &amp; Conciliación</button>
+  <button type="button" class="tab-btn" onclick="switchTesTab('cheques', this)">Cartera de Cheques</button>
+</div>
+
+<div id="tes-tab-movs" class="card">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <select id="tes-cuenta-filter" class="select select-sm" onchange="loadTesoreria()"><option value="">Todas las cuentas</option></select>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-sm" onclick="ERP.openModal('modal-nueva-cuenta')">+ Nueva Cuenta</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick="openTransfModal()">Transferencia Interna</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>Fecha</th><th>Cuenta</th><th>Tipo</th><th>Concepto</th><th class="num">Monto</th><th class="num">Saldo Post.</th><th>Conciliación</th></tr></thead>
+      <tbody id="tes-movs-body"><tr><td colspan="7" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div id="tes-tab-cheques" class="card" style="display:none">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <button type="button" class="chip active" onclick="filterCheques('', this)">Todos</button>
+      <button type="button" class="chip" onclick="filterCheques('en_cartera', this)">En Cartera</button>
+      <button type="button" class="chip" onclick="filterCheques('depositado', this)">Depositado</button>
+      <button type="button" class="chip" onclick="filterCheques('endosado', this)">Endosado</button>
+      <button type="button" class="chip" onclick="filterCheques('cobrado', this)">Cobrado</button>
+      <button type="button" class="chip" onclick="filterCheques('rechazado', this)">Rechazado</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-sm btn-primary" onclick="ERP.openModal('modal-cheque')">+ Cargar Cheque</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>Banco / Nro</th><th>Librador / Cliente</th><th>Origen</th><th>Fecha Cobro</th><th class="num">Importe</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody id="ch-tbody"><tr><td colspan="7" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- MODAL TRANSFERENCIA -->
+<div id="modal-transf" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Transferencia entre Cuentas</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-transf')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Cuenta Origen</label><select id="tr-orig" class="select"></select></div>
+      <div class="form-group"><label class="form-label">Cuenta Destino</label><select id="tr-dest" class="select"></select></div>
+      <div class="form-group"><label class="form-label">Importe ($)</label><input id="tr-monto" type="number" step="0.01" class="input num"></div>
+      <div class="form-group"><label class="form-label">Concepto</label><input id="tr-conc" class="input" value="Depósito / Transferencia interna"></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-transf')">Cancelar</button><button type="button" class="btn btn-primary" onclick="submitTransf()">Transferir</button></div>
+  </div>
+</div>
+
+<!-- MODAL NUEVA CUENTA -->
+<div id="modal-nueva-cuenta" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Nueva Cuenta Tesorería</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-nueva-cuenta')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Nombre *</label><input id="nc-nom" class="input" placeholder="Ej: Banco Galicia CC"></div>
+      <div class="form-group"><label class="form-label">Tipo</label><select id="nc-tipo" class="select"><option value="banco">Banco</option><option value="billetera">Billetera / MP</option><option value="caja">Caja Efectivo</option></select></div>
+      <div class="form-group"><label class="form-label">CBU / Alias</label><input id="nc-alias" class="input"></div>
+      <div class="form-group"><label class="form-label">Saldo Inicial</label><input id="nc-sal" type="number" step="0.01" class="input num" value="0"></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-nueva-cuenta')">Cancelar</button><button type="button" class="btn btn-primary" onclick="submitCuenta()">Crear</button></div>
+  </div>
+</div>
+
+<!-- MODAL NUEVO CHEQUE -->
+<div id="modal-cheque" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Registrar Cheque en Cartera</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cheque')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Banco *</label><input id="ch-banco" class="input"></div>
+      <div class="form-group"><label class="form-label">Número *</label><input id="ch-num" class="input mono"></div>
+      <div class="form-group"><label class="form-label">Librador</label><input id="ch-lib" class="input"></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Importe ($)</label><input id="ch-imp" type="number" step="0.01" class="input num"></div>
+        <div class="form-group"><label class="form-label">Fecha Cobro *</label><input id="ch-vto" type="date" class="input"></div>
+      </div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-cheque')">Cancelar</button><button type="button" class="btn btn-primary" onclick="submitCheque()">Guardar</button></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let CUENTAS = [], chFilter = '';
+
+function switchTesTab(t, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('tes-tab-movs').style.display = t === 'movs' ? 'block' : 'none';
+  document.getElementById('tes-tab-cheques').style.display = t === 'cheques' ? 'block' : 'none';
+  if (t === 'cheques') loadCheques();
+}
+
+async function loadTesoreria() {
+  const cid = document.getElementById('tes-cuenta-filter').value;
+  const d = await ERP.api(`/api/tesoreria/resumen${cid ? '?cuenta_id=' + cid : ''}`);
+  CUENTAS = d.cuentas;
+  document.getElementById('tes-cuentas-cards').innerHTML = CUENTAS.map(c => `
+    <div class="kpi-card">
+      <div class="kpi-label"><span>${ERP.escapeHtml(c.nombre)}</span><span class="badge badge-blue">${ERP.escapeHtml(c.tipo.toUpperCase())}</span></div>
+      <div class="kpi-val" style="color:${Number(c.saldo) >= 0 ? 'var(--emerald)' : 'var(--red)'}">${ERP.fmtArs(c.saldo)}</div>
+      <div class="kpi-sub">${ERP.escapeHtml(c.cbu_alias || c.moneda)}</div>
+    </div>`).join('');
+
+  const sel = document.getElementById('tes-cuenta-filter');
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">Todas las cuentas</option>' + CUENTAS.map(c => `<option value="${c.id}" ${String(c.id) === prev ? 'selected' : ''}>${ERP.escapeHtml(c.nombre)}</option>`).join('');
+
+  document.getElementById('tes-movs-body').innerHTML = d.movimientos.map(m => {
+    const isIn = m.tipo === 'ingreso' || m.tipo === 'transferencia_in';
+    return `<tr>
+      <td>${ERP.escapeHtml(m.fecha.slice(0,16))}</td>
+      <td><strong>${ERP.escapeHtml(m.cuenta_nombre)}</strong></td>
+      <td><span class="badge ${isIn ? 'badge-green' : 'badge-red'}">${ERP.escapeHtml(m.tipo)}</span></td>
+      <td>${ERP.escapeHtml(m.concepto)}</td>
+      <td class="num" style="color:${isIn ? 'var(--emerald)' : 'var(--red)'}"><strong>${isIn ? '+' : '-'}${ERP.fmtArs(m.monto)}</strong></td>
+      <td class="num">${ERP.fmtArs(m.saldo_posterior)}</td>
+      <td><button class="btn btn-xs ${m.conciliado ? 'btn-success' : ''}" onclick="toggleConciliar(${m.id})">${m.conciliado ? 'Conciliado ✓' : 'Conciliar'}</button></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty-state">Sin movimientos registrados.</td></tr>';
+}
+
+async function toggleConciliar(id) {
+  await ERP.api(`/api/tesoreria/movimientos/${id}/conciliar`, { method: 'POST' });
+  loadTesoreria();
+}
+
+function openTransfModal() {
+  const opts = CUENTAS.map(c => `<option value="${c.id}">${ERP.escapeHtml(c.nombre)} (${ERP.fmtArs(c.saldo)})</option>`).join('');
+  document.getElementById('tr-orig').innerHTML = opts;
+  document.getElementById('tr-dest').innerHTML = opts;
+  ERP.openModal('modal-transf');
+}
+
+async function submitTransf() {
+  try {
+    await ERP.api('/api/tesoreria/transferencias', { method: 'POST', body: {
+      origen_id: Number(document.getElementById('tr-orig').value),
+      destino_id: Number(document.getElementById('tr-dest').value),
+      monto: document.getElementById('tr-monto').value,
+      concepto: document.getElementById('tr-conc').value,
+    }});
+    ERP.closeModal('modal-transf');
+    ERP.toast('Transferencia registrada', 'success');
+    loadTesoreria();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function submitCuenta() {
+  try {
+    await ERP.api('/api/tesoreria/cuentas', { method: 'POST', body: {
+      nombre: document.getElementById('nc-nom').value,
+      tipo: document.getElementById('nc-tipo').value,
+      cbu_alias: document.getElementById('nc-alias').value,
+      saldo_inicial: document.getElementById('nc-sal').value,
+    }});
+    ERP.closeModal('modal-nueva-cuenta');
+    ERP.toast('Cuenta creada', 'success');
+    loadTesoreria();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function filterCheques(st, btn) {
+  chFilter = st;
+  btn.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  btn.classList.add('active');
+  loadCheques();
+}
+
+async function loadCheques() {
+  const res = await ERP.api(`/api/tesoreria/cheques${chFilter ? '?estado=' + chFilter : ''}`);
+  const today = new Date().toISOString().slice(0, 10);
+  document.getElementById('ch-tbody').innerHTML = res.items.map(ch => {
+    const vtoSoon = ch.estado === 'en_cartera' && ch.fecha_cobro <= today;
+    return `<tr>
+      <td><strong>${ERP.escapeHtml(ch.banco)}</strong> <span class="mono">#${ERP.escapeHtml(ch.numero)}</span></td>
+      <td>${ERP.escapeHtml(ch.librador_nombre || ch.cliente_nombre || '-')}</td>
+      <td>${ERP.escapeHtml(ch.origen)}</td>
+      <td class="mono">${ERP.escapeHtml(ch.fecha_cobro)} ${vtoSoon ? '<span class="badge badge-red">Vencido/Hoy</span>' : ''}</td>
+      <td class="num"><strong>${ERP.fmtArs(ch.importe)}</strong></td>
+      <td>${ERP.estadoBadge(ch.estado)}</td>
+      <td>
+        ${ch.estado === 'en_cartera' ? `<button class="btn btn-xs" onclick="setChEstado(${ch.id},'depositado')">Depositar</button> <button class="btn btn-xs btn-success" onclick="setChEstado(${ch.id},'cobrado')">Cobrar</button>` : ''}
+        ${ch.estado === 'depositado' ? `<button class="btn btn-xs btn-success" onclick="setChEstado(${ch.id},'cobrado')">Acreditar</button> <button class="btn btn-xs btn-danger" onclick="setChEstado(${ch.id},'rechazado')">Rechazado</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty-state">No hay cheques registrados.</td></tr>';
+}
+
+async function submitCheque() {
+  try {
+    await ERP.api('/api/tesoreria/cheques', { method: 'POST', body: {
+      banco: document.getElementById('ch-banco').value,
+      numero: document.getElementById('ch-num').value,
+      librador_nombre: document.getElementById('ch-lib').value,
+      importe: document.getElementById('ch-imp').value,
+      fecha_cobro: document.getElementById('ch-vto').value,
+    }});
+    ERP.closeModal('modal-cheque');
+    ERP.toast('Cheque cargado en cartera', 'success');
+    loadCheques();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function setChEstado(id, estado) {
+  try {
+    await ERP.api(`/api/tesoreria/cheques/${id}/estado`, { method: 'POST', body: { estado } });
+    ERP.toast(`Cheque actualizado a ${estado}`, 'success');
+    loadCheques();
+    loadTesoreria();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+document.addEventListener('DOMContentLoaded', loadTesoreria);
+</script>
+{% endblock %}

@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="margin-bottom:16px">
+  <div class="toolbar" style="margin-bottom:0">
+    <div class="toolbar-group">
+      <label class="form-label">Desde</label><input id="r-desde" type="date" class="input input-sm" style="width:150px">
+      <label class="form-label">Hasta</label><input id="r-hasta" type="date" class="input input-sm" style="width:150px">
+      <button type="button" class="btn btn-sm btn-primary" onclick="reloadActiveReport()">Consultar</button>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-sm" onclick="downloadIva('ventas','csv')">IVA Ventas CSV</button>
+      <button type="button" class="btn btn-sm" onclick="downloadIva('ventas','xlsx')">IVA Ventas Excel</button>
+      <button type="button" class="btn btn-sm" onclick="downloadIva('compras','csv')">IVA Compras CSV</button>
+      <button type="button" class="btn btn-sm" onclick="downloadIva('compras','xlsx')">IVA Compras Excel</button>
+    </div>
+  </div>
+</div>
+
+<div class="tabs">
+  <button type="button" class="tab-btn active" onclick="switchRepTab('rent', this)">Rentabilidad</button>
+  <button type="button" class="tab-btn" onclick="switchRepTab('iva-v', this)">Libro IVA Ventas</button>
+  <button type="button" class="tab-btn" onclick="switchRepTab('iva-c', this)">Libro IVA Compras</button>
+  <button type="button" class="tab-btn" onclick="switchRepTab('contab', this)">Contabilidad (Diario &amp; Balance)</button>
+</div>
+
+<div id="rep-rent" class="card">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <select id="r-agrupar" class="select select-sm" onchange="loadRentabilidad()">
+        <option value="categoria">Agrupar por Categoría / Rubro</option>
+        <option value="marca">Agrupar por Marca</option>
+        <option value="vendedor">Agrupar por Vendedor</option>
+      </select>
+    </div>
+    <div id="rent-totals" style="font-weight:700"></div>
+  </div>
+  <div class="table-wrap"><table class="tbl"><thead><tr><th>Grupo</th><th class="num">Unid.</th><th class="num">Ventas Neto</th><th class="num">Costo Hist.</th><th class="num">Ganancia</th><th class="num">Margen %</th></tr></thead><tbody id="tb-rent"></tbody></table></div>
+</div>
+
+<div id="rep-iva-v" class="card" style="display:none">
+  <div id="ivav-totals" style="margin-bottom:10px;font-weight:700"></div>
+  <div class="table-wrap"><table class="tbl"><thead><tr><th>Fecha</th><th>Tipo</th><th>Comprobante</th><th>Cliente</th><th>CUIT</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Percep.</th><th class="num">Total</th></tr></thead><tbody id="tb-ivav"></tbody></table></div>
+</div>
+
+<div id="rep-iva-c" class="card" style="display:none">
+  <div id="ivac-totals" style="margin-bottom:10px;font-weight:700"></div>
+  <div class="table-wrap"><table class="tbl"><thead><tr><th>Fecha</th><th>Tipo</th><th>Comprobante</th><th>Proveedor</th><th>CUIT</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Percep/Ret</th><th class="num">Total</th></tr></thead><tbody id="tb-ivac"></tbody></table></div>
+</div>
+
+<div id="rep-contab" class="card" style="display:none">
+  <div id="contab-banner" style="margin-bottom:14px"></div>
+  <div class="grid-2" style="margin-bottom:16px">
+    <div class="card">
+      <h4 style="margin:0 0 10px">Balance de Sumas y Saldos</h4>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>Cuenta</th><th class="num">Debe</th><th class="num">Haber</th><th class="num">S. Deudor</th><th class="num">S. Acreedor</th></tr></thead><tbody id="tb-bal"></tbody></table></div>
+    </div>
+    <div class="card">
+      <h4 style="margin:0 0 10px">Estado de Resultados Simplificado</h4>
+      <div id="box-er"></div>
+    </div>
+  </div>
+  <h4 style="margin:0 0 8px">Libro Diario (Asientos Automáticos)</h4>
+  <div id="box-diario"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let activeRep = 'rent';
+
+function setDefaultDates() {
+  const now = new Date();
+  const y = now.getFullYear(), m = String(now.getMonth() + 1).padStart(2, '0'), d = String(now.getDate()).padStart(2, '0');
+  document.getElementById('r-desde').value = `${y}-${m}-01`;
+  document.getElementById('r-hasta').value = `${y}-${m}-${d}`;
+}
+function getRange() {
+  return `desde=${document.getElementById('r-desde').value}&hasta=${document.getElementById('r-hasta').value}`;
+}
+function downloadIva(kind, fmt) {
+  window.open(`/api/reportes/libro-iva-${kind}?${getRange()}&formato=${fmt}`, '_blank');
+}
+
+function switchRepTab(t, btn) {
+  activeRep = t;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  ['rent','iva-v','iva-c','contab'].forEach(x => document.getElementById(`rep-${x}`).style.display = x === t ? 'block' : 'none');
+  reloadActiveReport();
+}
+
+function reloadActiveReport() {
+  if (activeRep === 'rent') loadRentabilidad();
+  else if (activeRep === 'iva-v') loadIvaV();
+  else if (activeRep === 'iva-c') loadIvaC();
+  else loadContab();
+}
+
+async function loadRentabilidad() {
+  const ag = document.getElementById('r-agrupar').value;
+  const d = await ERP.api(`/api/reportes/rentabilidad?${getRange()}&agrupar=${ag}`);
+  document.getElementById('rent-totals').innerHTML = `Neto: ${ERP.fmtArs(d.totales.ventas_neto)} &nbsp;|&nbsp; Costo: ${ERP.fmtArs(d.totales.costo)} &nbsp;|&nbsp; <span style="color:var(--emerald)">Ganancia: ${ERP.fmtArs(d.totales.ganancia)}</span>`;
+  document.getElementById('tb-rent').innerHTML = d.items.map(r => `<tr>
+    <td><strong>${ERP.escapeHtml(r.grupo)}</strong></td>
+    <td class="num">${ERP.fmtQty(r.unidades)}</td>
+    <td class="num">${ERP.fmtArs(r.ventas_neto)}</td>
+    <td class="num">${ERP.fmtArs(r.costo)}</td>
+    <td class="num" style="color:var(--emerald)"><strong>${ERP.fmtArs(r.ganancia)}</strong></td>
+    <td class="num"><span class="badge badge-blue">${r.margen_pct}%</span></td>
+  </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Sin ventas en el período seleccionado.</td></tr>';
+}
+
+async function loadIvaV() {
+  const d = await ERP.api(`/api/reportes/libro-iva-ventas?${getRange()}`);
+  document.getElementById('ivav-totals').textContent = `Totales — Neto: ${ERP.fmtArs(d.totales.neto)} | IVA Débito: ${ERP.fmtArs(d.totales.iva)} | Total: ${ERP.fmtArs(d.totales.total)}`;
+  document.getElementById('tb-ivav').innerHTML = d.items.map(r => `<tr>
+    <td>${ERP.escapeHtml(r.fecha)}</td><td>${ERP.escapeHtml(r.tipo)}</td><td class="mono">${ERP.escapeHtml(r.numero)}</td>
+    <td>${ERP.escapeHtml(r.cliente)}</td><td class="mono">${ERP.escapeHtml(r.cuit)}</td>
+    <td class="num">${ERP.fmtArs(r.neto)}</td><td class="num">${ERP.fmtArs(r.iva)}</td>
+    <td class="num">${ERP.fmtArs(r.percepcion_iibb)}</td><td class="num"><strong>${ERP.fmtArs(r.total)}</strong></td>
+  </tr>`).join('') || '<tr><td colspan="9" class="empty-state">Sin comprobantes en el período.</td></tr>';
+}
+
+async function loadIvaC() {
+  const d = await ERP.api(`/api/reportes/libro-iva-compras?${getRange()}`);
+  document.getElementById('ivac-totals').textContent = `Totales — Neto: ${ERP.fmtArs(d.totales.neto)} | IVA Crédito: ${ERP.fmtArs(d.totales.iva)} | Total: ${ERP.fmtArs(d.totales.total)}`;
+  document.getElementById('tb-ivac').innerHTML = d.items.map(r => `<tr>
+    <td>${ERP.escapeHtml(r.fecha)}</td><td>${ERP.escapeHtml(r.tipo)}</td><td class="mono">${ERP.escapeHtml(r.numero)}</td>
+    <td>${ERP.escapeHtml(r.proveedor)}</td><td class="mono">${ERP.escapeHtml(r.cuit)}</td>
+    <td class="num">${ERP.fmtArs(r.neto)}</td><td class="num">${ERP.fmtArs(r.iva)}</td>
+    <td class="num">${ERP.fmtArs(r.percepciones)}</td><td class="num"><strong>${ERP.fmtArs(r.total)}</strong></td>
+  </tr>`).join('') || '<tr><td colspan="9" class="empty-state">Sin compras en el período.</td></tr>';
+}
+
+async function loadContab() {
+  const d = await ERP.api(`/api/reportes/contabilidad?${getRange()}`);
+  document.getElementById('contab-banner').innerHTML = d.contabilidad_activa
+    ? `<span class="badge badge-green">Módulo Contable ACTIVO</span> &nbsp; <span class="badge ${d.totales_balance.cuadrado ? 'badge-green' : 'badge-red'}">Debe ${ERP.fmtArs(d.totales_balance.debe)} == Haber ${ERP.fmtArs(d.totales_balance.haber)}</span>`
+    : '<span class="badge badge-amber">Contabilidad desactivada. Activala desde Admin &amp; Config para generar asientos automáticos.</span>';
+
+  document.getElementById('tb-bal').innerHTML = d.balance.map(b => `<tr>
+    <td><span class="mono">${ERP.escapeHtml(b.codigo)}</span> ${ERP.escapeHtml(b.nombre)}</td>
+    <td class="num">${ERP.fmtArs(b.debe)}</td><td class="num">${ERP.fmtArs(b.haber)}</td>
+    <td class="num">${ERP.fmtArs(b.saldo_deudor)}</td><td class="num">${ERP.fmtArs(b.saldo_acreedor)}</td>
+  </tr>`).join('') || '<tr><td colspan="5" class="empty-state">Sin asientos en el período.</td></tr>';
+
+  const er = d.estado_resultados;
+  document.getElementById('box-er').innerHTML = `
+    <div class="table-wrap"><table class="tbl"><tbody>
+      <tr><td>Total Ingresos</td><td class="num" style="color:var(--emerald)"><strong>${ERP.fmtArs(er.ingresos)}</strong></td></tr>
+      <tr><td>Total Costos y Egresos</td><td class="num" style="color:var(--red)"><strong>-${ERP.fmtArs(er.egresos)}</strong></td></tr>
+      <tr style="background:var(--surface-2)"><td><strong>Resultado Neto del Período</strong></td><td class="num" style="font-size:17px"><strong>${ERP.fmtArs(er.resultado_neto)}</strong></td></tr>
+    </tbody></table></div>`;
+
+  document.getElementById('box-diario').innerHTML = d.libro_diario.map(a => `
+    <div class="card" style="margin-bottom:8px;padding:10px 14px">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px">
+        <strong>Asiento #${a.numero} — ${ERP.escapeHtml(a.concepto)}</strong>
+        <span class="mono" style="font-size:12px;color:var(--text-subtle)">${ERP.escapeHtml(a.fecha)}</span>
+      </div>
+      <table class="tbl"><tbody>
+        ${a.lineas.map(l => `<tr>
+          <td class="mono" style="width:80px">${ERP.escapeHtml(l.cuenta_codigo)}</td>
+          <td>${ERP.escapeHtml(l.cuenta_nombre)} <span style="color:var(--text-subtle)">(${ERP.escapeHtml(l.detalle)})</span></td>
+          <td class="num" style="width:120px">${Number(l.debe) > 0 ? ERP.fmtArs(l.debe) : ''}</td>
+          <td class="num" style="width:120px">${Number(l.haber) > 0 ? ERP.fmtArs(l.haber) : ''}</td>
+        </tr>`).join('')}
+      </tbody></table>
+    </div>`).join('') || '<div class="empty-state">No hay asientos contables en el período.</div>';
+}
+
+document.addEventListener('DOMContentLoaded', () => { setDefaultDates(); loadRentabilidad(); });
+</script>
+{% endblock %}

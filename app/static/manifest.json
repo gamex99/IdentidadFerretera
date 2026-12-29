@@ -1,0 +1,30 @@
+{
+  "name": "IdentidadFerretera",
+  "short_name": "IdentidadFerretera",
+  "description": "ERP & POS liviano Open Source para ferreterías en Argentina, 100% en ARS y listo para ARCA",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/static/img/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/img/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "POS Móvil", "short_name": "Vender", "url": "/pos-movil" },
+    { "name": "Productos & Stock", "short_name": "Stock", "url": "/productos" },
+    { "name": "Inventario Físico", "short_name": "Inventario", "url": "/inventario" },
+    { "name": "Foto Factura Compra", "short_name": "Escanear", "url": "/compras/escanear" }
+  ]
+}

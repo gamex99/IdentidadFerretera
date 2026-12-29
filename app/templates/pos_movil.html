@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="theme-color" content="#0F172A">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="IdentidadFerretera">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="apple-touch-icon" href="/static/img/icon-192.png">
+  <title>POS Móvil | {{ brand_name or 'IdentidadFerretera' }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <style>
+    html, body { overflow-x: hidden; background: var(--bg); }
+    .m-shell { max-width: 680px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding-bottom: 76px; }
+    .m-header {
+      position: sticky; top: 0; z-index: 30;
+      background: var(--sidebar-bg); color: #fff;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+      box-shadow: var(--shadow-md);
+    }
+    .m-header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .m-pill-row { display: grid; grid-template-columns: 1.6fr 0.85fr 0.75fr; gap: 6px; }
+    .m-body { padding: 12px; flex: 1; display: flex; flex-direction: column; gap: 10px; }
+    .m-card-prod {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .m-touch-btn { min-height: 44px; min-width: 44px; font-size: 14px; }
+    .m-bottom-bar {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
+      background: var(--surface); border-top: 1px solid var(--border-strong);
+      box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.12);
+    }
+    .m-bottom-inner {
+      max-width: 680px; margin: 0 auto;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px 8px;
+    }
+    .m-nav-btn {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      padding: 7px 4px; border-radius: 8px; border: none; background: transparent;
+      color: var(--text-muted); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .m-nav-btn.active { background: var(--primary-soft); color: var(--primary); }
+    .m-nav-btn.cobrar { background: var(--emerald); color: #fff; }
+    .m-nav-btn svg { width: 20px; height: 20px; }
+    .m-bills { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
+    #cam-video { width: 100%; max-height: 280px; border-radius: 10px; background: #000; object-fit: cover; }
+  </style>
+</head>
+<body>
+<div class="m-shell">
+  <header class="m-header">
+    <div class="m-header-row">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <a href="/dashboard" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff">ERP</a>
+        <a href="/pos" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff">PC</a>
+        <strong style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ brand_name or 'IdentidadFerretera' }}</strong>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" id="m-user-btn" onclick="openMobileSwitch()">{{ user.nombre.split()[0] }}</button>
+        <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" onclick="ERP.toggleTheme()">Tema</button>
+      </div>
+    </div>
+    <div class="m-pill-row">
+      <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff;justify-content:flex-start;overflow:hidden;text-overflow:ellipsis" id="m-cli-btn" onclick="openCliSheet()">Consumidor Final</button>
+      <select id="m-tipo" class="select select-sm" style="background:#1E293B;border-color:#334155;color:#fff;font-weight:700" onchange="renderMobileCart()">
+        <option value="B">Fact. B</option>
+        <option value="A">Fact. A</option>
+        <option value="C">Fact. C</option>
+        <option value="X">Ticket X</option>
+        <option value="PRESUP">Presup.</option>
+        <option value="REMITO">Remito</option>
+      </select>
+      <select id="m-lista" class="select select-sm" style="background:#1E293B;border-color:#334155;color:#fff" onchange="repriceMobileCart()">
+        <option value="1">L1</option>
+        <option value="2">L2</option>
+        <option value="3">L3</option>
+      </select>
+    </div>
+  </header>
+
+  <!-- TAB 1: BUSCAR -->
+  <section id="tab-buscar" class="m-body">
+    <div style="display:flex;gap:6px">
+      <input id="m-search" class="input" style="min-height:46px;font-size:15px" placeholder="Buscar producto/servicio, SKU o barras..." autocomplete="off">
+      <button type="button" class="btn btn-primary m-touch-btn" onclick="searchMobile(true)">Ir</button>
+    </div>
+    <button type="button" class="btn btn-success m-touch-btn" style="width:100%" onclick="openMobileManualModal()">+ Agregar Servicio / Ítem Manual (ARS)</button>
+    <div id="m-results" style="display:flex;flex-direction:column;gap:8px">
+      <div class="empty-state">Buscá un artículo arriba, agregá un servicio manual o usá <strong>Escanear</strong>.</div>
+    </div>
+  </section>
+
+  <!-- TAB 2: ESCANEAR CAMARA -->
+  <section id="tab-escanear" class="m-body" style="display:none">
+    <div id="cam-https-warn" class="card" style="display:none;background:var(--amber-soft);border-color:var(--amber)">
+      <strong>Cámara no disponible sin HTTPS</strong>
+      <p style="margin:6px 0 0;font-size:13px">Activá HTTPS (por ejemplo con Cloudflare Tunnel o Certbot) para usar la cámara del celular; mientras tanto usá el buscador rápido o un lector de barras Bluetooth.</p>
+    </div>
+    <div class="card" id="cam-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong>Lector de Código de Barras</strong>
+        <button type="button" id="btn-cam-toggle" class="btn btn-sm btn-primary" onclick="toggleCamera()">Iniciar Cámara</button>
+      </div>
+      <video id="cam-video" playsinline muted style="display:none"></video>
+      <div id="cam-reader" style="width:100%"></div>
+      <div class="form-group" style="margin-top:10px">
+        <label class="form-label">Ingreso manual / Lector Bluetooth (Enter suma al carrito)</label>
+        <input id="m-bt-scan" class="input mono" style="min-height:46px" placeholder="Escanear código aquí..." autocomplete="off">
+      </div>
+    </div>
+    <div id="m-scan-last"></div>
+  </section>
+
+  <!-- TAB 3: CARRITO -->
+  <section id="tab-carrito" class="m-body" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+      <h3 style="margin:0;font-size:16px">Ticket Actual</h3>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="btn btn-xs btn-success" onclick="openMobileManualModal()">+ Servicio</button>
+        <button type="button" class="btn btn-xs btn-danger" onclick="clearMobileCart()">Vaciar</button>
+      </div>
+    </div>
+    <div id="m-cart-list" style="display:flex;flex-direction:column;gap:8px"></div>
+    <div class="card" style="background:var(--surface-2)">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span>Subtotal</span><strong class="tabular" id="m-sub">$ 0,00</strong></div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-subtle);margin-top:4px" id="m-iva-row"><span>IVA Contenido (Ley 27.743)</span><span class="tabular" id="m-iva-c">$ 0,00</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:20px;font-weight:800;color:var(--emerald);margin-top:8px"><span>TOTAL</span><span class="tabular" id="m-tot">$ 0,00</span></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: COBRAR -->
+  <section id="tab-cobrar" class="m-body" style="display:none">
+    <div class="card" style="text-align:center">
+      <div style="font-size:12px;color:var(--text-subtle)">TOTAL A COBRAR (<span id="m-cob-tipo">B</span>)</div>
+      <div style="font-size:32px;font-weight:800;color:var(--emerald)" class="tabular" id="m-cob-total">$ 0,00</div>
+      <div style="font-size:12px;color:var(--amber)" id="m-cob-rec-txt"></div>
+    </div>
+
+    <div id="m-cob-medios-box" class="card" style="display:flex;flex-direction:column;gap:10px">
+      <label class="form-label">Medio de Pago</label>
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px" id="m-medio-grid">
+        <button type="button" class="btn m-touch-btn btn-primary" data-m="efectivo" onclick="selectMedio('efectivo',this)">Efectivo</button>
+        <button type="button" class="btn m-touch-btn" data-m="transferencia" onclick="selectMedio('transferencia',this)">Transferencia</button>
+        <button type="button" class="btn m-touch-btn" data-m="mp" onclick="selectMedio('mp',this)">Mercado Pago</button>
+        <button type="button" class="btn m-touch-btn" data-m="debito" onclick="selectMedio('debito',this)">Débito</button>
+        <button type="button" class="btn m-touch-btn" data-m="credito" onclick="selectMedio('credito',this)">Crédito</button>
+        <button type="button" class="btn m-touch-btn" data-m="cta_cte" onclick="selectMedio('cta_cte',this)">Cta. Cte.</button>
+      </div>
+
+      <div id="m-cash-box">
+        <label class="form-label">Efectivo recibido (cálculo de vuelto)</label>
+        <input id="m-cash-in" type="number" inputmode="decimal" step="0.01" class="input num" style="min-height:46px;font-size:16px" oninput="updateMobileVuelto()" placeholder="0.00">
+        <div class="m-bills">
+          <button type="button" class="btn btn-sm" onclick="setCashExact()">Exacto</button>
+          <button type="button" class="btn btn-sm" onclick="addCash(1000)">+$1.000</button>
+          <button type="button" class="btn btn-sm" onclick="addCash(2000)">+$2.000</button>
+          <button type="button" class="btn btn-sm" onclick="addCash(10000)">+$10.000</button>
+          <button type="button" class="btn btn-sm" onclick="addCash(20000)">+$20.000</button>
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('m-cash-in').value='';updateMobileVuelto()">Limpiar</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-top:10px;font-size:16px;font-weight:700">
+          <span>Vuelto:</span><span id="m-vuelto" class="tabular" style="color:var(--primary)">$ 0,00</span>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Referencia / Observación</label>
+        <input id="m-obs" class="input" placeholder="Opcional...">
+      </div>
+    </div>
+
+    <button type="button" id="m-btn-emitir" class="btn btn-success m-touch-btn" style="font-size:16px;width:100%" onclick="submitMobileVenta(this)">
+      Confirmar y Emitir
+    </button>
+  </section>
+</div>
+
+<!-- BARRA INFERIOR FIJA UNA MANO -->
+<nav class="m-bottom-bar">
+  <div class="m-bottom-inner">
+    <button type="button" class="m-nav-btn active" id="nav-buscar" onclick="switchMobileTab('buscar')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <span>Buscar</span>
+    </button>
+    <button type="button" class="m-nav-btn" id="nav-escanear" onclick="switchMobileTab('escanear')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+      <span>Escanear</span>
+    </button>
+    <button type="button" class="m-nav-btn" id="nav-carrito" onclick="switchMobileTab('carrito')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+      <span>Carrito (<span id="m-cart-cnt">0</span>)</span>
+    </button>
+    <button type="button" class="m-nav-btn cobrar" id="nav-cobrar" onclick="switchMobileTab('cobrar')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+      <span id="m-nav-tot">Cobrar</span>
+    </button>
+  </div>
+</nav>
+
+<!-- MODAL CANTIDAD / VENTA POR IMPORTE ($) -->
+<div id="modal-qty-sheet" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title" id="qs-name">Agregar</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-qty-sheet')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div style="font-size:13px;color:var(--text-subtle)" id="qs-info"></div>
+      <div class="form-group">
+        <label class="form-label">Por Cantidad (<span id="qs-uni">U</span>)</label>
+        <input id="qs-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" style="min-height:46px;font-size:16px" oninput="syncFromQty()">
+      </div>
+      <div class="form-group" id="qs-amt-wrap">
+        <label class="form-label">O vender por Importe ($)</label>
+        <input id="qs-amt" type="number" inputmode="decimal" step="0.01" min="0" class="input num" style="min-height:46px;font-size:16px" placeholder="Ej: 5000" oninput="syncFromAmt()">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-qty-sheet')">Cancelar</button>
+      <button type="button" class="btn btn-primary m-touch-btn" onclick="confirmQtySheet()">Agregar al Ticket</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL SELECCIONAR CLIENTE -->
+<div id="modal-m-cli" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Seleccionar Cliente</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-cli')">&times;</button></div>
+    <div class="modal-body">
+      <input id="m-cli-q" class="input" placeholder="Buscar cliente por nombre o CUIT..." style="margin-bottom:10px">
+      <div id="m-cli-list" style="display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto"></div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CAMBIO RAPIDO CAJERO -->
+<div id="modal-m-sw" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Cambiar Cajero</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-sw')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <select id="msw-u" class="select"></select>
+      <input id="msw-p" type="password" class="input" placeholder="Contraseña">
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-m-sw')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitMobileSwitch(this)">Cambiar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL SERVICIO / MANUAL MOVIL -->
+<div id="modal-m-manual" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">+ Servicio / Ítem Manual</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-manual')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Descripción * (3 a 250 car.)</label><input id="mm-desc" class="input" data-required="1" maxlength="250" placeholder="Ej: Flete / Corte a medida / Mano de obra"></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Tipo</label><select id="mm-tipo" class="select" onchange="document.getElementById('mm-uni').value=this.value==='servicio'?'SERV':'U'"><option value="servicio">Servicio (sin stock)</option><option value="manual">Manual sin stock</option></select></div>
+        <div class="form-group"><label class="form-label">Unidad</label><select id="mm-uni" class="select"><option value="SERV">SERV</option><option value="HS">HS</option><option value="U">U</option><option value="M">M</option><option value="KG">KG</option></select></div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group"><label class="form-label">Cant *</label><input id="mm-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" data-required="1"></div>
+        <div class="form-group"><label class="form-label">Precio ARS *</label><input id="mm-price" type="number" inputmode="decimal" step="0.01" min="0.01" class="input num" data-required="1" placeholder="0.00"></div>
+        <div class="form-group"><label class="form-label">IVA</label><select id="mm-iva" class="select"><option value="21">21%</option><option value="10.5">10.5%</option><option value="27">27%</option><option value="0">0%</option></select></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-m-manual')">Cancelar</button>
+      <button type="button" class="btn btn-success m-touch-btn" onclick="addMobileManual()">Agregar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL EDITAR LINEA CARRITO MOVIL -->
+<div id="modal-m-editline" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title">Editar Ítem del Ticket</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-editline')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <input type="hidden" id="mel-idx">
+      <div class="form-group"><label class="form-label">Descripción (sale en PDF/Ticket)</label><input id="mel-desc" class="input" maxlength="250" data-required="1"></div>
+      <div class="form-group" id="mel-price-wrap"><label class="form-label">Precio Unitario (ARS $)</label><input id="mel-price" type="number" inputmode="decimal" step="0.01" min="0.01" class="input num"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-m-editline')">Cancelar</button>
+      <button type="button" class="btn btn-primary m-touch-btn" onclick="saveMobileEditLine()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL RESULTADO VENTA MOVIL -->
+<div id="modal-m-done" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title" id="md-title">Venta Emitida</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-done')">&times;</button></div>
+    <div class="modal-body" id="md-body"></div>
+  </div>
+</div>
+
+<script src="/static/js/app.js"></script>
+<script>
+const MPOS = { cliente: null, cart: [], recargos: {}, medio: 'efectivo', activeProd: null, camStream: null, camTimer: null, userRol: "{{ user.rol }}", cajeroEditaServPrice: true };
+
+async function initMobilePos() {
+  try {
+    const d = await ERP.api('/api/pos/init');
+    MPOS.recargos = d.recargos_medios_pago || {};
+    MPOS.cajeroEditaServPrice = d.cajero_edita_precio_servicio !== false;
+    if (d.cliente_default) setMobileCli(d.cliente_default);
+    if (!window.isSecureContext) {
+      document.getElementById('cam-https-warn').style.display = 'block';
+      document.getElementById('btn-cam-toggle').disabled = true;
+    }
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function setMobileCli(c) {
+  MPOS.cliente = c;
+  document.getElementById('m-cli-btn').textContent = c.nombre + (Number(c.saldo_cc) > 0 ? ` (Debe ${ERP.fmtArs(c.saldo_cc)})` : '');
+  document.getElementById('m-lista').value = String(c.lista_default || 1);
+  if (c.condicion_iva === 'RI') document.getElementById('m-tipo').value = 'A';
+  else if (document.getElementById('m-tipo').value === 'A') document.getElementById('m-tipo').value = 'B';
+  repriceMobileCart();
+}
+
+function switchMobileTab(tab) {
+  ['buscar','escanear','carrito','cobrar'].forEach(t => {
+    document.getElementById(`tab-${t}`).style.display = t === tab ? 'flex' : 'none';
+    const b = document.getElementById(`nav-${t}`);
+    if (b && t !== 'cobrar') b.classList.toggle('active', t === tab);
+  });
+  if (tab !== 'escanear') stopCamera();
+  if (tab === 'cobrar') refreshCobroMobile();
+  if (tab === 'buscar') document.getElementById('m-search').focus();
+}
+
+function getMPrice(p) {
+  const l = Number(document.getElementById('m-lista').value || 1);
+  return Number(p[`precio_l${l}`] || p.precio_l1 || 0);
+}
+
+async function searchMobile(exactAuto = false) {
+  const q = document.getElementById('m-search').value.trim();
+  const box = document.getElementById('m-results');
+  if (!q) { box.innerHTML = '<div class="empty-state">Escribí para buscar artículos...</div>'; return; }
+  try {
+    const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
+    if (exactAuto && res.exact_match && res.items.length === 1) {
+      addToMobileCart(res.items[0], 1);
+      document.getElementById('m-search').value = '';
+      return;
+    }
+    box.innerHTML = res.items.map((p, idx) => `
+      <div class="m-card-prod">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:700;font-size:14px">${ERP.escapeHtml(p.nombre)}</div>
+          <div style="font-size:12px;color:var(--text-subtle)">
+            <span class="mono">${ERP.escapeHtml(p.codigo)}</span> · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} · Stk: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>
+          </div>
+          <div style="font-weight:800;color:var(--primary);font-size:15px;margin-top:2px" class="tabular">${ERP.fmtArs(getMPrice(p))}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn btn-sm m-touch-btn" onclick="openQtySheetByIdx(${idx})">Cant/$</button>
+          <button type="button" class="btn btn-primary btn-sm m-touch-btn" onclick="quickAddByIdx(${idx})">+1</button>
+        </div>
+      </div>`).join('') || '<div class="empty-state">Sin productos encontrados.</div>';
+    window._mLastResults = res.items;
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function quickAddByIdx(i) {
+  const p = (window._mLastResults || [])[i];
+  if (p) addToMobileCart(p, 1);
+}
+
+function openQtySheetByIdx(i) {
+  const p = (window._mLastResults || [])[i];
+  if (!p) return;
+  openQtySheet(p);
+}
+
+function openQtySheet(p) {
+  MPOS.activeProd = p;
+  const price = getMPrice(p);
+  document.getElementById('qs-name').textContent = p.nombre;
+  document.getElementById('qs-info').textContent = `Precio: ${ERP.fmtArs(price)} / ${p.unidad} · Stock: ${ERP.fmtQty(p.stock)}`;
+  document.getElementById('qs-uni').textContent = p.unidad;
+  document.getElementById('qs-qty').value = '1';
+  document.getElementById('qs-amt').value = price.toFixed(2);
+  document.getElementById('qs-amt-wrap').style.display = p.permite_decimal ? 'flex' : 'none';
+  ERP.openModal('modal-qty-sheet');
+}
+
+function syncFromQty() {
+  if (!MPOS.activeProd) return;
+  const q = Number(document.getElementById('qs-qty').value || 0);
+  document.getElementById('qs-amt').value = (q * getMPrice(MPOS.activeProd)).toFixed(2);
+}
+
+function syncFromAmt() {
+  if (!MPOS.activeProd) return;
+  const price = getMPrice(MPOS.activeProd);
+  const amt = Number(document.getElementById('qs-amt').value || 0);
+  if (price > 0) document.getElementById('qs-qty').value = (amt / price).toFixed(3);
+}
+
+function confirmQtySheet() {
+  const q = Number(document.getElementById('qs-qty').value || 0);
+  if (q <= 0) { ERP.toast('Cantidad inválida', 'warning'); return; }
+  addToMobileCart(MPOS.activeProd, q);
+  ERP.closeModal('modal-qty-sheet');
+}
+
+function addToMobileCart(p, qty) {
+  const p1 = Number(p.precio_l1), p2 = Number(p.precio_l2), p3 = Number(p.precio_l3);
+  const lista = Number(document.getElementById('m-lista').value || 1);
+  const prices = { 1: p1, 2: p2, 3: p3 };
+  const esServ = (p.tipo_item || 'producto') === 'servicio';
+  const ex = MPOS.cart.find(x => x.producto_id === p.producto_id && x.presentacion_id === (p.presentacion_id || null));
+  if (ex) ex.cantidad = Number((ex.cantidad + qty).toFixed(3));
+  else MPOS.cart.push({
+    producto_id: p.producto_id,
+    presentacion_id: p.presentacion_id || null,
+    codigo: p.codigo,
+    descripcion: p.nombre,
+    es_servicio: esServ,
+    unidad: p.unidad,
+    factor_conversion: Number(p.factor_conversion || 1),
+    permite_decimal: esServ ? 1 : Number(p.permite_decimal || 0),
+    cantidad: Number(qty.toFixed(3)),
+    precio_unitario: prices[lista] || p1,
+    prices,
+    iva_alicuota: Number(p.iva_alicuota || 21),
+  });
+  renderMobileCart();
+  ERP.toast(`+${ERP.fmtQty(qty)} ${p.nombre}`, 'success', 1800);
+}
+
+function repriceMobileCart() {
+  const l = Number(document.getElementById('m-lista').value || 1);
+  MPOS.cart.forEach(it => { if (it.prices) it.precio_unitario = it.prices[l] || it.precio_unitario; });
+  renderMobileCart();
+}
+
+function getMobileTotals() {
+  let sub = 0, iva = 0;
+  const tipo = document.getElementById('m-tipo').value;
+  MPOS.cart.forEach(it => {
+    const s = it.cantidad * it.precio_unitario;
+    sub += s;
+    if ((tipo === 'A' || tipo === 'B') && it.iva_alicuota > 0) {
+      iva += s - (s / (1 + it.iva_alicuota / 100));
+    }
+  });
+  return { sub, ivaCont: tipo === 'B' ? iva : 0 };
+}
+
+function renderMobileCart() {
+  const t = getMobileTotals();
+  document.getElementById('m-cart-cnt').textContent = MPOS.cart.length;
+  document.getElementById('m-nav-tot').textContent = MPOS.cart.length ? ERP.fmtArs(t.sub) : 'Cobrar';
+  document.getElementById('m-sub').textContent = ERP.fmtArs(t.sub);
+  document.getElementById('m-iva-c').textContent = ERP.fmtArs(t.ivaCont);
+  document.getElementById('m-tot').textContent = ERP.fmtArs(t.sub);
+  document.getElementById('m-iva-row').style.display = document.getElementById('m-tipo').value === 'B' ? 'flex' : 'none';
+
+  const box = document.getElementById('m-cart-list');
+  box.innerHTML = MPOS.cart.length
+    ? MPOS.cart.map((it, i) => {
+      const bdg = it.es_servicio ? '<span class="badge badge-blue" style="font-size:10px">SERV</span>' : (!it.producto_id ? '<span class="badge badge-slate" style="font-size:10px">MANUAL</span>' : '');
+      return `
+      <div class="m-card-prod">
+        <div style="flex:1;min-width:0;cursor:pointer" onclick="openMobileEditLine(${i})">
+          <strong>${ERP.escapeHtml(it.descripcion)}</strong> ${bdg}
+          <div style="font-size:12px;color:var(--text-subtle)">${ERP.fmtArs(it.precio_unitario)} / ${ERP.escapeHtml(it.unidad)} · <span style="color:var(--primary)">Editar</span></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button class="btn btn-xs" onclick="chgMQty(${i}, -1)">-</button>
+          <strong class="tabular">${ERP.fmtQty(it.cantidad)}</strong>
+          <button class="btn btn-xs" onclick="chgMQty(${i}, 1)">+</button>
+          <strong class="tabular" style="min-width:74px;text-align:right">${ERP.fmtArs(it.cantidad * it.precio_unitario)}</strong>
+        </div>
+      </div>`;
+    }).join('')
+    : '<div class="empty-state">El carrito está vacío.</div>';
+}
+
+function openMobileManualModal() {
+  document.getElementById('mm-desc').value = '';
+  document.getElementById('mm-tipo').value = 'servicio';
+  document.getElementById('mm-uni').value = 'SERV';
+  document.getElementById('mm-qty').value = '1';
+  document.getElementById('mm-price').value = '';
+  document.getElementById('mm-iva').value = '21';
+  ERP.clearAllErrors('modal-m-manual');
+  ERP.openModal('modal-m-manual');
+}
+
+function addMobileManual() {
+  if (!ERP.validateContainer('modal-m-manual')) return;
+  const desc = document.getElementById('mm-desc').value.trim();
+  if (desc.length < 3) { ERP.toast('Descripción mínimo 3 caracteres', 'warning'); return; }
+  const esServ = document.getElementById('mm-tipo').value === 'servicio';
+  const qty = Number(document.getElementById('mm-qty').value || 0);
+  const price = Number(document.getElementById('mm-price').value || 0);
+  if (qty <= 0 || price <= 0) { ERP.toast('Cantidad y precio deben ser > 0', 'warning'); return; }
+  MPOS.cart.push({
+    producto_id: null,
+    presentacion_id: null,
+    codigo: esServ ? 'SERV' : 'MANUAL',
+    descripcion: desc,
+    es_servicio: esServ,
+    unidad: document.getElementById('mm-uni').value,
+    factor_conversion: 1,
+    permite_decimal: 1,
+    cantidad: qty,
+    precio_unitario: price,
+    prices: null,
+    iva_alicuota: Number(document.getElementById('mm-iva').value || 21),
+  });
+  ERP.closeModal('modal-m-manual');
+  renderMobileCart();
+  ERP.toast('Agregado al ticket', 'success', 1600);
+}
+
+function openMobileEditLine(idx) {
+  const it = MPOS.cart[idx];
+  document.getElementById('mel-idx').value = idx;
+  document.getElementById('mel-desc').value = it.descripcion;
+  const canP = (it.es_servicio || !it.producto_id) && (['admin','encargado'].includes(MPOS.userRol) || MPOS.cajeroEditaServPrice);
+  document.getElementById('mel-price-wrap').style.display = canP ? 'flex' : 'none';
+  document.getElementById('mel-price').value = Number(it.precio_unitario).toFixed(2);
+  ERP.openModal('modal-m-editline');
+}
+
+function saveMobileEditLine() {
+  const idx = Number(document.getElementById('mel-idx').value);
+  const d = document.getElementById('mel-desc').value.trim();
+  if (d.length < 3) { ERP.toast('Descripción mínimo 3 caracteres', 'warning'); return; }
+  MPOS.cart[idx].descripcion = d;
+  if (document.getElementById('mel-price-wrap').style.display !== 'none') {
+    const p = Number(document.getElementById('mel-price').value || 0);
+    if (p > 0) MPOS.cart[idx].precio_unitario = p;
+  }
+  ERP.closeModal('modal-m-editline');
+  renderMobileCart();
+}
+
+function chgMQty(i, d) {
+  MPOS.cart[i].cantidad = Number((MPOS.cart[i].cantidad + d).toFixed(3));
+  if (MPOS.cart[i].cantidad <= 0) MPOS.cart.splice(i, 1);
+  renderMobileCart();
+}
+
+async function clearMobileCart() {
+  if (!MPOS.cart.length) return;
+  const ok = await ERP.confirmDialog({ title: 'Vaciar Carrito', message: '¿Descartar todos los ítems?', confirmText: 'Vaciar', danger: true });
+  if (ok) { MPOS.cart = []; renderMobileCart(); }
+}
+
+// Camera Barcode Scanner (Native BarcodeDetector)
+async function toggleCamera() {
+  if (MPOS.camStream) { stopCamera(); return; }
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    document.getElementById('cam-https-warn').style.display = 'block';
+    return;
+  }
+  try {
+    MPOS.camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const vid = document.getElementById('cam-video');
+    vid.srcObject = MPOS.camStream;
+    vid.style.display = 'block';
+    await vid.play();
+    document.getElementById('btn-cam-toggle').textContent = 'Detener Cámara';
+    if ('BarcodeDetector' in window) {
+      const detector = new BarcodeDetector({ formats: ['ean_13','ean_8','code_128','code_39','qr_code','upc_a'] });
+      let lastCode = '', lastAt = 0;
+      MPOS.camTimer = setInterval(async () => {
+        if (!MPOS.camStream) return;
+        try {
+          const codes = await detector.detect(vid);
+          if (codes.length) {
+            const val = codes[0].rawValue;
+            const now = Date.now();
+            if (val && (val !== lastCode || now - lastAt > 2000)) {
+              lastCode = val; lastAt = now;
+              await handleScannedBarcode(val);
+            }
+          }
+        } catch (_) {}
+      }, 350);
+    } else {
+      ERP.toast('Cámara activa. Si tu navegador no soporta BarcodeDetector, ingresá el código abajo.', 'info');
+    }
+  } catch (err) {
+    ERP.toast('No se pudo abrir la cámara: ' + err.message, 'error');
+  }
+}
+
+function stopCamera() {
+  if (MPOS.camTimer) { clearInterval(MPOS.camTimer); MPOS.camTimer = null; }
+  if (MPOS.camStream) { MPOS.camStream.getTracks().forEach(t => t.stop()); MPOS.camStream = null; }
+  const vid = document.getElementById('cam-video');
+  if (vid) { vid.srcObject = null; vid.style.display = 'none'; }
+  const btn = document.getElementById('btn-cam-toggle');
+  if (btn) btn.textContent = 'Iniciar Cámara';
+}
+
+async function handleScannedBarcode(code) {
+  try {
+    const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(code)}`);
+    if (res.items.length) {
+      const p = res.items[0];
+      addToMobileCart(p, 1);
+      document.getElementById('m-scan-last').innerHTML = `<div class="m-card-prod" style="border-color:var(--emerald)"><div><strong>${ERP.escapeHtml(p.nombre)}</strong><div style="font-size:12px">Código ${ERP.escapeHtml(code)}</div></div><button class="btn btn-xs" onclick="openQtySheet(window._mScannedProd)">Cant/$</button></div>`;
+      window._mScannedProd = p;
+    } else {
+      ERP.toast(`Código no encontrado: ${code}`, 'warning');
+    }
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+// Checkout Mobile
+function selectMedio(m, btn) {
+  MPOS.medio = m;
+  document.querySelectorAll('#m-medio-grid button').forEach(b => { b.classList.remove('btn-primary'); });
+  btn.classList.add('btn-primary');
+  document.getElementById('m-cash-box').style.display = m === 'efectivo' ? 'block' : 'none';
+  refreshCobroMobile();
+}
+
+function refreshCobroMobile() {
+  const tipo = document.getElementById('m-tipo').value;
+  const isNF = (tipo === 'PRESUP' || tipo === 'REMITO');
+  const t = getMobileTotals();
+  const rpct = isNF ? 0 : Number(MPOS.recargos[MPOS.medio] || 0);
+  const rec = t.sub * rpct / 100;
+  const tot = t.sub + rec;
+  document.getElementById('m-cob-tipo').textContent = tipo;
+  document.getElementById('m-cob-total').textContent = ERP.fmtArs(tot);
+  document.getElementById('m-cob-rec-txt').textContent = rec > 0 ? `Incluye recargo ${rpct}% (${ERP.fmtArs(rec)})` : '';
+  document.getElementById('m-cob-medios-box').style.display = isNF ? 'none' : 'flex';
+  updateMobileVuelto();
+}
+
+function setCashExact() {
+  document.getElementById('m-cash-in').value = getMobileTotals().sub.toFixed(2);
+  updateMobileVuelto();
+}
+function addCash(n) {
+  const el = document.getElementById('m-cash-in');
+  el.value = (Number(el.value || 0) + n).toFixed(2);
+  updateMobileVuelto();
+}
+function updateMobileVuelto() {
+  const rec = Number(document.getElementById('m-cash-in').value || 0);
+  const tot = getMobileTotals().sub;
+  document.getElementById('m-vuelto').textContent = ERP.fmtArs(Math.max(0, rec - tot));
+}
+
+async function submitMobileVenta(btn) {
+  if (!MPOS.cart.length) { ERP.toast('El carrito está vacío', 'warning'); switchMobileTab('buscar'); return; }
+  const tipo = document.getElementById('m-tipo').value;
+  const isNF = (tipo === 'PRESUP' || tipo === 'REMITO');
+  const t = getMobileTotals();
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/ventas', { method: 'POST', body: {
+        tipo,
+        cliente_id: MPOS.cliente ? MPOS.cliente.id : null,
+        lista_precio: Number(document.getElementById('m-lista').value || 1),
+        observaciones: document.getElementById('m-obs').value.trim(),
+        items: MPOS.cart.map(it => ({
+          producto_id: it.producto_id,
+          presentacion_id: it.presentacion_id,
+          codigo: it.codigo,
+          descripcion: it.descripcion,
+          es_servicio: Boolean(it.es_servicio),
+          unidad: it.unidad,
+          cantidad: String(it.cantidad),
+          precio_unitario: String(it.precio_unitario),
+          iva_alicuota: String(it.iva_alicuota || 21),
+          factor_conversion: String(it.factor_conversion),
+        })),
+        pagos: isNF ? [] : [{ medio: MPOS.medio, monto: t.sub.toFixed(2) }],
+      }});
+      MPOS.cart = [];
+      renderMobileCart();
+      const v = res.venta;
+      const waMsg = `Hola ${v.cliente_nombre}! Comprobante ${v.numero_completo} por ${ERP.fmtArs(v.total)}.`;
+      const waHref = MPOS.cliente && MPOS.cliente.whatsapp ? ERP.whatsappLink(MPOS.cliente.whatsapp, waMsg) : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+      document.getElementById('md-title').textContent = `Emitido ${v.numero_completo}`;
+      document.getElementById('md-body').innerHTML = `
+        <div style="text-align:center;margin-bottom:14px">
+          <div style="font-size:28px;font-weight:800;color:var(--emerald)" class="tabular">${ERP.fmtArs(v.total)}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button class="btn btn-primary m-touch-btn" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/80mm','Ticket ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Ver Ticket 80mm</button>
+          <button class="btn m-touch-btn" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/a4','Factura A4 ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Ver Factura A4 ARCA</button>
+          <a class="btn btn-success m-touch-btn" target="_blank" href="${waHref}">Compartir por WhatsApp</a>
+          <button class="btn m-touch-btn" onclick="ERP.closeModal('modal-m-done');switchMobileTab('buscar')">Nueva Venta</button>
+        </div>`;
+      ERP.openModal('modal-m-done');
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function openCliSheet() {
+  ERP.openModal('modal-m-cli');
+  loadCliSheet('');
+}
+async function loadCliSheet(q) {
+  const res = await ERP.api(`/api/clientes?q=${encodeURIComponent(q)}&page_size=25`);
+  document.getElementById('m-cli-list').innerHTML = res.items.map((c, i) => `
+    <div class="m-card-prod" style="cursor:pointer" onclick="pickCliSheet(${i})">
+      <div><strong>${ERP.escapeHtml(c.nombre)}</strong><div style="font-size:11.5px;color:var(--text-subtle)">${ERP.escapeHtml(c.cuit_dni || '-')} · ${ERP.escapeHtml(c.condicion_iva)}</div></div>
+      <div class="num">${Number(c.saldo_cc) > 0 ? `<span class="badge badge-red">${ERP.fmtArs(c.saldo_cc)}</span>` : '<span class="badge badge-green">OK</span>'}</div>
+    </div>`).join('');
+  window._mCliList = res.items;
+}
+function pickCliSheet(i) {
+  const c = (window._mCliList || [])[i];
+  if (c) { setMobileCli(c); ERP.closeModal('modal-m-cli'); }
+}
+
+async function openMobileSwitch() {
+  const res = await ERP.api('/api/auth/active-users');
+  document.getElementById('msw-u').innerHTML = res.items.map(u => `<option value="${ERP.escapeHtml(u.username)}">${ERP.escapeHtml(u.nombre)} (${ERP.escapeHtml(u.rol)})</option>`).join('');
+  document.getElementById('msw-p').value = '';
+  ERP.openModal('modal-m-sw');
+}
+async function submitMobileSwitch(btn) {
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/auth/switch-user', { method: 'POST', body: {
+        username: document.getElementById('msw-u').value,
+        password: document.getElementById('msw-p').value,
+      }});
+      ERP.setCsrf(res.csrf_token);
+      document.getElementById('m-user-btn').textContent = res.user.nombre.split(' ')[0];
+      ERP.closeModal('modal-m-sw');
+      ERP.toast(`Operador: ${res.user.nombre}`, 'success');
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  initMobilePos();
+  document.getElementById('m-search').addEventListener('input', ERP.debounce(() => searchMobile(false), 200));
+  document.getElementById('m-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchMobile(true); } });
+  document.getElementById('m-cli-q').addEventListener('input', ERP.debounce(e => loadCliSheet(e.target.value), 200));
+  document.getElementById('m-bt-scan').addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = e.target.value.trim();
+      if (v) { handleScannedBarcode(v); e.target.value = ''; }
+    }
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,1370 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <link rel="manifest" href="/static/manifest.json">
+  <title>Mostrador / POS | {{ brand_name or 'IdentidadFerretera' }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="pos-mode">
+<div class="pos-shell">
+  <!-- TOPBAR -->
+  <div class="pos-topbar">
+    <div style="display:flex;align-items:center;gap:10px">
+      <a href="/dashboard" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff">&larr; Menú ERP</a>
+      <strong style="font-size:14px">{{ brand_name or 'IdentidadFerretera' }}</strong>
+      <span class="badge badge-blue" style="font-size:10.5px">POS MOSTRADOR</span>
+      <span id="pos-caja-status" class="badge badge-slate">Caja: verificando...</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;font-size:12.5px">
+      <a href="/pos-movil" class="btn btn-xs" style="background:#059669;border-color:#059669;color:#fff">Modo Móvil</a>
+      <span style="color:#94A3B8">Modo: <strong style="color:#fff">{{ arca_modo|upper }}</strong></span>
+      <span style="color:#94A3B8">Cajero: <strong id="pos-active-user" style="color:#fff">{{ user.nombre }}</strong></span>
+      <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" onclick="openSwitchCashier()">Cambiar Cajero</button>
+      <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" onclick="ERP.toggleTheme()">Tema</button>
+      <button type="button" class="btn btn-xs btn-danger" onclick="ERP.logout()">Salir</button>
+    </div>
+  </div>
+
+  <!-- HEADER COMPACTO ESTILO DOMO GESTION -->
+  <div class="pos-header-bar">
+    <div class="form-group" style="position:relative">
+      <label class="form-label" style="display:flex;justify-content:space-between">
+        <span>Cliente</span>
+        <span id="pos-cli-badge" class="badge badge-slate" style="font-size:10.5px">Saldo $0,00</span>
+      </label>
+      <div style="display:flex;gap:4px">
+        <input id="pos-cli-search" class="input input-sm" placeholder="Buscar cliente por nombre/CUIT..." autocomplete="off">
+        <button type="button" class="btn btn-sm" title="Alta rápida cliente [Shift+F2]" onclick="openQuickCliente()">+</button>
+      </div>
+      <div id="pos-cli-dd" class="pos-dropdown" style="left:0;right:0;top:100%"></div>
+    </div>
+    <div class="form-group">
+      <label class="form-label">CUIT / DNI</label>
+      <input id="pos-cli-cuit" class="input input-sm mono" readonly>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Cond. IVA (RG 5616)</label>
+      <input id="pos-cli-iva" class="input input-sm" readonly>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Comprobante</label>
+      <select id="pos-tipo" class="select select-sm" style="font-weight:700">
+        <option value="B">Factura B</option>
+        <option value="A">Factura A</option>
+        <option value="C">Factura C</option>
+        <option value="X">Ticket X</option>
+        <option value="PRESUP">Presupuesto</option>
+        <option value="REMITO">Remito X</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Lista Precio</label>
+      <select id="pos-lista" class="select select-sm">
+        <option value="1">Lista 1 (Público)</option>
+        <option value="2">Lista 2 (Gremio)</option>
+        <option value="3">Lista 3 (Mayorista)</option>
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="form-label">Transporte / Obra</label>
+      <input id="pos-transporte" class="input input-sm" placeholder="Retira / flete...">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Desc. Global %</label>
+      <input id="pos-desc-global" type="number" step="0.5" min="0" max="100" value="0" class="input input-sm num">
+    </div>
+  </div>
+
+  <!-- BARRA LECTORA DE BARRAS + AGREGAR [F5] + SERVICIO / MANUAL [F4] -->
+  <div class="pos-scan-bar" style="grid-template-columns:2.8fr 1.1fr 0.65fr 0.65fr auto auto">
+    <div style="position:relative">
+      <input id="pos-scan" class="input" placeholder="Escanear código de barras o buscar producto/servicio por SKU o nombre... (Enter agrega)" autocomplete="off" autofocus>
+    </div>
+    <select id="pos-pres" class="select">
+      <option value="">Unidad base</option>
+    </select>
+    <input id="pos-qty" type="number" step="any" min="0.001" value="1" class="input num" title="Cantidad">
+    <input id="pos-item-desc" type="number" step="0.5" min="0" max="100" value="0" class="input num" title="Descuento ítem %" placeholder="Desc%">
+    <button type="button" id="btn-pos-add" class="btn btn-primary" onclick="addSelectedProduct()">
+      Agregar <span class="kbd" style="background:rgba(255,255,255,0.2);color:#fff;border-color:transparent">F5</span>
+    </button>
+    <button type="button" id="btn-pos-manual" class="btn btn-success" onclick="openManualItemModal()">
+      + Servicio / Manual <span class="kbd" style="background:rgba(255,255,255,0.2);color:#fff;border-color:transparent">F4</span>
+    </button>
+    <div id="pos-prod-dd" class="pos-dropdown"></div>
+  </div>
+
+  <!-- CUERPO: GRILLA DENSA TIPO EXCEL + BOTONERA DERECHA -->
+  <div class="pos-body">
+    <div class="pos-grid-wrap">
+      <table class="tbl" id="pos-cart-tbl">
+        <thead>
+          <tr>
+            <th style="width:95px">Código</th>
+            <th>Producto / Presentación</th>
+            <th style="width:65px">Unid</th>
+            <th class="num" style="width:95px">Cant.</th>
+            <th class="num" style="width:110px">P. Unit</th>
+            <th class="num" style="width:76px">Desc%</th>
+            <th class="num" style="width:64px">IVA%</th>
+            <th class="num" style="width:120px">Subtotal</th>
+            <th style="width:46px"></th>
+          </tr>
+        </thead>
+        <tbody id="pos-cart-body">
+          <tr><td colspan="9" class="empty-state">Escaneá un código de barras o buscá un artículo arriba para comenzar la venta.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- BOTONERA LATERAL DERECHA CON ATAJOS REALES -->
+    <div class="pos-actions-rail">
+      <button type="button" class="pos-rail-btn" onclick="openDevolucionModal()"><span>Devolución / NC</span><span class="fkey">F10</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openPresupuestosModal()"><span>Pedidos / Presup.</span><span class="fkey">DOC</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openCajaMovModal('retiro')"><span>Retiro Efectivo</span><span class="fkey">F11</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openCajaMovModal('ingreso')"><span>Ingreso Efectivo</span><span class="fkey">Sh+F11</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openCobranzaModal()"><span>Cobranza Cta.Cte.</span><span class="fkey">F12</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openVouchersModal()"><span>Vouchers</span><span class="fkey">VCH</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openComprobantesModal()"><span>Comprobante / PDF</span><span class="fkey">F9</span></button>
+      {% if user.rol in ('admin', 'encargado') %}
+      <button type="button" class="pos-rail-btn" onclick="openQuickProdModal()"><span>Alta Producto</span><span class="fkey">Sh+F5</span></button>
+      {% endif %}
+      <button type="button" class="pos-rail-btn" onclick="openQuickCliente()"><span>Alta Cliente</span><span class="fkey">Sh+F2</span></button>
+      <button type="button" class="pos-rail-btn" onclick="openCajaControlModal()"><span>Control de Caja / Z</span><span class="fkey">CAJA</span></button>
+    </div>
+  </div>
+
+  <!-- PIE DE TOTALES Y CONFIRMAR [F6] -->
+  <div class="pos-footer">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-sm" style="background:#1E293B;border-color:#334155;color:#E2E8F0" onclick="clearCartConfirm()">Limpiar</button>
+      <button type="button" class="btn btn-sm btn-warning" onclick="reservarTicket()">Reservar</button>
+      <button type="button" class="btn btn-sm" style="background:#1E293B;border-color:#334155;color:#E2E8F0" onclick="openRecuperarModal()">Recuperar (<span id="pos-res-cnt">0</span>)</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:22px;flex-wrap:wrap">
+      <div style="text-align:right;font-size:12px;color:#CBD5E1">
+        <div>Subtotal: <strong class="tabular" id="pos-subtotal">$ 0,00</strong> &nbsp;|&nbsp; Desc: <strong class="tabular" id="pos-desc-m">$ 0,00</strong></div>
+        <div id="pos-ley27743" style="color:#93C5FD;font-size:11.5px">IVA Contenido (Ley 27.743): <strong class="tabular" id="pos-iva-cont">$ 0,00</strong></div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:11px;color:#94A3B8;text-transform:uppercase;letter-spacing:0.04em">Total a Cobrar</div>
+        <div class="pos-total-display" id="pos-total">$ 0,00</div>
+      </div>
+      <button type="button" class="btn btn-success" style="padding:12px 22px;font-size:15px" onclick="openConfirmModal()">
+        Confirmar <span class="kbd" style="background:rgba(255,255,255,0.22);color:#fff;border-color:transparent">F6</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL COBRO / CONFIRMAR [F6] -->
+<div id="modal-cobro" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title" id="cobro-title">Confirmar Venta y Cobro</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cobro')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="cobro-non-fiscal-box" style="display:none;margin-bottom:14px">
+        <div class="card" style="background:var(--amber-soft);border-color:var(--amber)">
+          <strong id="cobro-nf-label">Se emitirá como Presupuesto / Remito X (sin cobro de caja).</strong>
+          <div class="form-group" style="margin-top:8px">
+            <label class="form-label">Observaciones</label>
+            <input id="cobro-obs-nf" class="input" placeholder="Validez, condiciones de entrega...">
+          </div>
+        </div>
+      </div>
+
+      <div id="cobro-pagos-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <div>Subtotal Base: <strong class="tabular" id="cobro-base">$ 0,00</strong> &nbsp;|&nbsp; Recargo: <strong class="tabular" id="cobro-recargo">$ 0,00</strong> &nbsp;|&nbsp; <span style="font-size:16px;font-weight:800;color:var(--emerald)">Total Final: <span id="cobro-total-final" class="tabular">$ 0,00</span></span></div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="addPagoRow()">+ Agregar Medio (Pago Mixto)</button>
+        </div>
+
+        <div id="pagos-rows" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+
+        <div class="grid-2" style="background:var(--surface-2);padding:12px;border-radius:8px;align-items:center">
+          <div class="form-group">
+            <label class="form-label">Paga con (Efectivo recibido para calcular vuelto)</label>
+            <input id="cobro-recibido" type="number" step="0.01" class="input num" placeholder="0.00" oninput="recalcCobroUI()">
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:12px;color:var(--text-subtle)">Restante por cubrir: <strong id="cobro-restante" class="tabular">$ 0,00</strong></div>
+            <div style="font-size:18px;font-weight:800;color:var(--primary)">Vuelto: <span id="cobro-vuelto" class="tabular">$ 0,00</span></div>
+          </div>
+        </div>
+        <div class="form-group" style="margin-top:10px">
+          <label class="form-label">Observaciones del comprobante</label>
+          <input id="cobro-obs" class="input" placeholder="Opcional...">
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-cobro')">Cancelar (Esc)</button>
+      <button type="button" id="btn-finalizar-venta" class="btn btn-success" onclick="submitVenta()">Emitir Comprobante</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL POST-VENTA / COMPROBANTE [F9] -->
+<div id="modal-cbte" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title" id="cbte-modal-title">Comprobante Emitido</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cbte')">&times;</button>
+    </div>
+    <div class="modal-body" id="cbte-modal-body"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary" onclick="ERP.closeModal('modal-cbte');focusScan()">Listo / Nueva Venta</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CONTROL DE CAJA / CIERRE Z -->
+<div id="modal-caja" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title">Control de Caja &amp; Cierre Z</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-caja')">&times;</button>
+    </div>
+    <div class="modal-body" id="caja-modal-body">Cargando...</div>
+  </div>
+</div>
+
+<!-- MODAL RETIRO / INGRESO CAJA [F11 / Shift+F11] -->
+<div id="modal-caja-mov" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title" id="cajamov-title">Movimiento de Caja</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-caja-mov')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+      <input type="hidden" id="cajamov-tipo">
+      <div class="form-group">
+        <label class="form-label">Importe ($)</label>
+        <input id="cajamov-monto" type="number" step="0.01" class="input num">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Concepto / Motivo</label>
+        <input id="cajamov-concepto" class="input" placeholder="Ej: Retiro para flete / Cambio chico">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-caja-mov')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitCajaMov()">Registrar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL DEVOLUCION / NC [F10] -->
+<div id="modal-devolucion" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title">Devolución / Nota de Crédito [F10]</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-devolucion')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;gap:8px;margin-bottom:12px">
+        <input id="dev-search" class="input" placeholder="Buscar comprobante por número o cliente...">
+        <button type="button" class="btn btn-primary" onclick="buscarVentasDevolucion()">Buscar</button>
+      </div>
+      <div id="dev-results" style="max-height:180px;overflow-y:auto;margin-bottom:12px"></div>
+      <div id="dev-detail" style="display:none">
+        <h4 id="dev-orig-title" style="margin:0 0 8px"></h4>
+        <div class="table-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="num">Vend.</th><th class="num">Disp.</th><th class="num">Devolver</th></tr></thead><tbody id="dev-items-body"></tbody></table></div>
+        <div class="grid-2" style="margin-top:12px">
+          <div class="form-group">
+            <label class="form-label">Destino del reintegro</label>
+            <select id="dev-destino" class="select">
+              <option value="efectivo">Reintegro Efectivo</option>
+              <option value="voucher">Emitir Voucher de Cambio</option>
+              <option value="cta_cte">Crédito en Cuenta Corriente</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Motivo</label>
+            <input id="dev-motivo" class="input" placeholder="Ej: Producto fallado / cambio de medida">
+          </div>
+        </div>
+        <div style="margin-top:12px;text-align:right">
+          <button type="button" class="btn btn-danger" onclick="submitDevolucion()">Emitir Nota de Crédito</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL COBRANZA RAPIDA [F12] -->
+<div id="modal-cobranza" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3 class="modal-title">Cobranza Cuenta Corriente [F12]</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-cobranza')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+      <div class="form-group">
+        <label class="form-label">Cliente con saldo</label>
+        <select id="cob-cli" class="select"></select>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label">Medio de pago</label>
+          <select id="cob-medio" class="select">
+            <option value="efectivo">Efectivo</option>
+            <option value="transferencia">Transferencia</option>
+            <option value="mp">Mercado Pago</option>
+            <option value="debito">Débito</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Importe ($)</label>
+          <input id="cob-monto" type="number" step="0.01" class="input num">
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Observación / Referencia</label>
+        <input id="cob-obs" class="input" placeholder="Pago a cuenta...">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-cobranza')">Cancelar</button>
+      <button type="button" class="btn btn-success" onclick="submitCobranzaPos()">Registrar Cobro y Emitir Recibo</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL ALTA RAPIDA CLIENTE [Shift+F2] -->
+<div id="modal-quick-cli" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">Alta Rápida Cliente [Shift+F2]</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-quick-cli')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Nombre / Razón Social *</label><input id="qc-nombre" class="input" data-required="1" maxlength="160"></div>
+      <div class="form-group"><label class="form-label">CUIT / DNI</label><input id="qc-cuit" class="input mono" inputmode="numeric" data-mask="dni-cuit" data-cond-selector="#qc-iva"></div>
+      <div class="form-group"><label class="form-label">Condición IVA (RG 5616)</label>
+        <select id="qc-iva" class="select"><option value="CF">Consumidor Final</option><option value="RI">Responsable Inscripto</option><option value="MT">Monotributo</option><option value="EX">Exento</option></select>
+      </div>
+      <div class="form-group"><label class="form-label">WhatsApp</label><input id="qc-wa" class="input" inputmode="tel" data-mask="phone" placeholder="54911..."></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-quick-cli')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitQuickCliente(this)">Crear y Seleccionar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL ALTA RAPIDA PRODUCTO [Shift+F5] -->
+<div id="modal-quick-prod" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">Alta Rápida Producto [Shift+F5]</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-quick-prod')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group"><label class="form-label">Código SKU *</label><input id="qp-cod" class="input mono"></div>
+      <div class="form-group"><label class="form-label">Código de Barras</label><input id="qp-bar" class="input mono"></div>
+      <div class="form-group"><label class="form-label">Nombre *</label><input id="qp-nom" class="input"></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Costo Neto</label><input id="qp-costo" type="number" step="0.01" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Precio L1 Final</label><input id="qp-p1" type="number" step="0.01" class="input num" value="0"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Stock Inicial</label><input id="qp-stk" type="number" step="any" class="input num" value="1"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-quick-prod')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitQuickProd()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL SERVICIO / ITEM MANUAL [F4] -->
+<div id="modal-manual-item" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">+ Servicio / Ítem Manual [F4]</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-manual-item')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <div class="form-group">
+        <label class="form-label">Descripción * (3 a 250 caracteres)</label>
+        <input id="mi-desc" class="input" data-required="1" maxlength="250" placeholder="Ej: Flete local a obra / Corte a medida chapa">
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label">Tipo</label>
+          <select id="mi-tipo" class="select" onchange="onManualTipoChange()">
+            <option value="servicio">Servicio (sin stock)</option>
+            <option value="manual">Ítem manual sin stock</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Unidad</label>
+          <select id="mi-uni" class="select">
+            <option value="SERV">SERV (Servicio)</option>
+            <option value="HS">HS (Horas)</option>
+            <option value="U">U (Unidad)</option>
+            <option value="M">M (Metro)</option>
+            <option value="KG">KG (Kilogramo)</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group"><label class="form-label">Cantidad *</label><input id="mi-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" data-required="1"></div>
+        <div class="form-group"><label class="form-label">Precio Unit. (ARS $) *</label><input id="mi-price" type="number" inputmode="decimal" step="0.01" min="0.01" class="input num" data-required="1" placeholder="0.00"></div>
+        <div class="form-group"><label class="form-label">IVA</label>
+          <select id="mi-iva" class="select"><option value="21">21%</option><option value="10.5">10.5%</option><option value="27">27%</option><option value="0">0%</option></select>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-manual-item')">Cancelar (Esc)</button>
+      <button type="button" class="btn btn-success" onclick="addManualItemToCart()">Agregar al Ticket</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CAMBIO RAPIDO DE CAJERO (SIN PERDER TICKET) -->
+<div id="modal-switch-user" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">Cambio Rápido de Cajero</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-switch-user')">&times;</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <p style="margin:0;font-size:12.5px;color:var(--text-subtle)">El carrito actual se conservará intacto al cambiar de operador.</p>
+      <div class="form-group"><label class="form-label">Usuario</label><select id="sw-user" class="select"></select></div>
+      <div class="form-group"><label class="form-label">Contraseña</label><input id="sw-pass" type="password" class="input" placeholder="••••••••"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="ERP.closeModal('modal-switch-user')">Cancelar</button>
+      <button type="button" class="btn btn-primary" onclick="submitSwitchCashier(this)">Cambiar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL GENERICO LISTA (RESERVADOS / PRESUPUESTOS / VOUCHERS) -->
+<div id="modal-list-pos" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header">
+      <h3 class="modal-title" id="listpos-title">Listado</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-list-pos')">&times;</button>
+    </div>
+    <div class="modal-body" id="listpos-body"></div>
+  </div>
+</div>
+
+<script src="/static/js/app.js"></script>
+<script>
+const POS = {
+  cliente: null,
+  cart: [],
+  recargos: {},
+  cuentas: [],
+  caja: null,
+  selectedProd: null,
+  origenDocId: null,
+  lastVenta: null,
+  pagos: [],
+  userRol: "{{ user.rol }}",
+  cajeroEditaServPrice: true,
+};
+
+function focusScan() {
+  const el = document.getElementById('pos-scan');
+  if (el) { el.focus(); el.select(); }
+}
+
+async function initPos() {
+  try {
+    const data = await ERP.api('/api/pos/init');
+    POS.recargos = data.recargos_medios_pago || {};
+    POS.cuentas = data.cuentas_tesoreria || [];
+    POS.caja = data.caja_abierta;
+    POS.cajeroEditaServPrice = data.cajero_edita_precio_servicio !== false;
+    document.getElementById('pos-res-cnt').textContent = (data.reservados || []).length;
+    updateCajaBadge();
+    if (data.cliente_default) setCliente(data.cliente_default);
+
+    // Check ?load_doc=ID
+    const params = new URLSearchParams(window.location.search);
+    const loadId = params.get('load_doc');
+    if (loadId) await loadDocumentIntoPos(loadId);
+    focusScan();
+  } catch (err) {
+    ERP.toast(err.message, 'error');
+  }
+}
+
+function updateCajaBadge() {
+  const b = document.getElementById('pos-caja-status');
+  if (POS.caja) {
+    b.textContent = `Caja ABIERTA (${ERP.fmtArs(POS.caja.saldo_teorico)})`;
+    b.className = 'badge badge-green';
+  } else {
+    b.textContent = 'Caja CERRADA';
+    b.className = 'badge badge-amber';
+  }
+}
+
+function setCliente(c) {
+  POS.cliente = c;
+  document.getElementById('pos-cli-search').value = c.nombre;
+  document.getElementById('pos-cli-cuit').value = c.cuit_dni || '-';
+  document.getElementById('pos-cli-iva').value = `${c.condicion_iva} (RG5616:${c.condicion_iva_id || 5})`;
+  document.getElementById('pos-lista').value = String(c.lista_default || 1);
+  const tipoSel = document.getElementById('pos-tipo');
+  if (c.condicion_iva === 'RI') tipoSel.value = 'A';
+  else if (tipoSel.value === 'A') tipoSel.value = 'B';
+
+  const b = document.getElementById('pos-cli-badge');
+  const sal = Number(c.saldo_cc || 0);
+  b.textContent = sal > 0 ? `Debe ${ERP.fmtArs(sal)}` : 'Al día';
+  b.className = `badge ${sal > 0 ? 'badge-red' : 'badge-green'}`;
+  repriceCart();
+}
+
+function getPriceForList(p, lista) {
+  return Number(p[`precio_l${lista}`] || p.precio_l1 || 0);
+}
+
+function repriceCart() {
+  const lista = Number(document.getElementById('pos-lista').value || 1);
+  POS.cart.forEach(it => {
+    if (it.prices) {
+      it.precio_unitario = Number(it.prices[lista] || it.precio_unitario);
+    }
+  });
+  renderCart();
+}
+
+function canEditServPrice() {
+  return ['admin', 'encargado'].includes(POS.userRol) || POS.cajeroEditaServPrice;
+}
+
+function renderCart() {
+  const tbody = document.getElementById('pos-cart-body');
+  if (!POS.cart.length) {
+    tbody.innerHTML = '<tr><td colspan="9" class="empty-state">Escaneá un código de barras, buscá un artículo o tocá <strong>+ Servicio / Manual [F4]</strong> para comenzar.</td></tr>';
+  } else {
+    tbody.innerHTML = POS.cart.map((it, idx) => {
+      const bruto = it.cantidad * it.precio_unitario;
+      const sub = bruto * (1 - (it.desc_pct || 0) / 100);
+      const isNonStock = it.es_servicio || !it.producto_id;
+      const badgeNonStock = it.es_servicio
+        ? '<span class="badge badge-blue" style="font-size:10px">SERV</span>'
+        : (!it.producto_id ? '<span class="badge badge-slate" style="font-size:10px">MANUAL</span>' : '');
+      const stockWarn = !isNonStock && it.stock !== undefined && (it.cantidad * it.factor_conversion) > it.stock
+        ? `<span class="badge badge-red" style="font-size:10px">Stk ${ERP.fmtQty(it.stock)}</span>`
+        : (!isNonStock && it.stock !== undefined && it.stock <= (it.stock_minimo || 0) ? `<span class="badge badge-amber" style="font-size:10px">Bajo</span>` : '');
+      const priceCell = isNonStock && canEditServPrice()
+        ? `<input type="number" step="0.01" min="0.01" value="${Number(it.precio_unitario).toFixed(2)}" class="input input-sm num" style="width:98px" onchange="updateCartRow(${idx}, 'precio_unitario', this.value)">`
+        : ERP.fmtArs(it.precio_unitario);
+      return `<tr>
+        <td class="mono">${ERP.escapeHtml(it.codigo)}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="cart-desc-cell" title="Clic para editar descripción" style="cursor:pointer;font-weight:600;border-bottom:1px dashed var(--border-strong)" onclick="startEditDesc(${idx}, this)">${ERP.escapeHtml(it.descripcion)}</span>
+            ${badgeNonStock} ${stockWarn}
+          </div>
+        </td>
+        <td>${ERP.escapeHtml(it.unidad)}</td>
+        <td class="num"><input type="number" step="${it.permite_decimal || isNonStock ? '0.01' : '1'}" min="0.001" value="${it.cantidad}" class="input input-sm num" style="width:82px" onchange="updateCartRow(${idx}, 'cantidad', this.value)"></td>
+        <td class="num">${priceCell}</td>
+        <td class="num"><input type="number" step="0.5" min="0" max="100" value="${it.desc_pct}" class="input input-sm num" style="width:66px" onchange="updateCartRow(${idx}, 'desc_pct', this.value)"></td>
+        <td class="num">${it.iva_alicuota}%</td>
+        <td class="num"><strong>${ERP.fmtArs(sub)}</strong></td>
+        <td><button type="button" class="btn btn-xs btn-ghost" style="color:var(--red)" onclick="removeCartRow(${idx})">&times;</button></td>
+      </tr>`;
+    }).join('');
+  }
+  updateTotalsUI();
+}
+
+function startEditDesc(idx, spanEl) {
+  const cur = POS.cart[idx].descripcion || '';
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.className = 'input input-sm';
+  inp.maxLength = 250;
+  inp.value = cur;
+  inp.style.minWidth = '220px';
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    if (save) {
+      const nv = inp.value.trim();
+      if (nv.length >= 3) POS.cart[idx].descripcion = nv;
+      else ERP.toast('La descripción debe tener al menos 3 caracteres', 'warning');
+    }
+    renderCart();
+  };
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+  spanEl.replaceWith(inp);
+  inp.focus();
+  inp.select();
+}
+
+function openManualItemModal() {
+  document.getElementById('mi-desc').value = '';
+  document.getElementById('mi-tipo').value = 'servicio';
+  document.getElementById('mi-uni').value = 'SERV';
+  document.getElementById('mi-qty').value = '1';
+  document.getElementById('mi-price').value = '';
+  document.getElementById('mi-iva').value = '21';
+  ERP.clearAllErrors('modal-manual-item');
+  ERP.openModal('modal-manual-item');
+}
+
+function onManualTipoChange() {
+  const t = document.getElementById('mi-tipo').value;
+  document.getElementById('mi-uni').value = t === 'servicio' ? 'SERV' : 'U';
+}
+
+function addManualItemToCart() {
+  if (!ERP.validateContainer('modal-manual-item')) return;
+  const desc = document.getElementById('mi-desc').value.trim();
+  if (desc.length < 3) { ERP.toast('Ingresá una descripción de al menos 3 caracteres', 'warning'); return; }
+  const tipo = document.getElementById('mi-tipo').value;
+  const esServ = tipo === 'servicio';
+  const uni = document.getElementById('mi-uni').value;
+  const qty = Number(document.getElementById('mi-qty').value || 0);
+  const price = Number(document.getElementById('mi-price').value || 0);
+  const iva = Number(document.getElementById('mi-iva').value || 21);
+  if (qty <= 0 || price <= 0) { ERP.toast('Cantidad y precio deben ser mayores a 0', 'warning'); return; }
+
+  POS.cart.push({
+    producto_id: null,
+    presentacion_id: null,
+    codigo: esServ ? 'SERV' : 'MANUAL',
+    descripcion: desc,
+    es_servicio: esServ,
+    unidad: uni,
+    factor_conversion: 1,
+    permite_decimal: 1,
+    cantidad: qty,
+    precio_unitario: price,
+    prices: null,
+    desc_pct: 0,
+    iva_alicuota: iva,
+  });
+  ERP.closeModal('modal-manual-item');
+  renderCart();
+  ERP.toast(`${esServ ? 'Servicio' : 'Ítem manual'} agregado`, 'success', 1800);
+  focusScan();
+}
+
+function updateCartRow(idx, field, val) {
+  const n = Number(val);
+  if ((field === 'cantidad' || field === 'precio_unitario') && (Number.isNaN(n) || n <= 0)) return;
+  POS.cart[idx][field] = Number.isNaN(n) ? 0 : n;
+  renderCart();
+}
+
+function removeCartRow(idx) {
+  POS.cart.splice(idx, 1);
+  renderCart();
+  focusScan();
+}
+
+function calcCartSummary() {
+  let subtotal = 0;
+  let ivaSum = 0;
+  const tipo = document.getElementById('pos-tipo').value;
+  POS.cart.forEach(it => {
+    const sub = it.cantidad * it.precio_unitario * (1 - (it.desc_pct || 0) / 100);
+    subtotal += sub;
+    const aliq = Number(it.iva_alicuota || 21);
+    if ((tipo === 'A' || tipo === 'B') && aliq > 0) {
+      const neto = sub / (1 + aliq / 100);
+      ivaSum += (sub - neto);
+    }
+  });
+  const dgPct = Math.max(0, Math.min(100, Number(document.getElementById('pos-desc-global').value || 0)));
+  const dgMonto = subtotal * dgPct / 100;
+  const total = subtotal - dgMonto;
+  const ivaCont = tipo === 'B' && subtotal > 0 ? ivaSum * (total / subtotal) : 0;
+  return { subtotal, dgPct, dgMonto, total, ivaCont };
+}
+
+function updateTotalsUI() {
+  const s = calcCartSummary();
+  document.getElementById('pos-subtotal').textContent = ERP.fmtArs(s.subtotal);
+  document.getElementById('pos-desc-m').textContent = ERP.fmtArs(s.dgMonto);
+  document.getElementById('pos-iva-cont').textContent = ERP.fmtArs(s.ivaCont);
+  document.getElementById('pos-total').textContent = ERP.fmtArs(s.total);
+  document.getElementById('pos-ley27743').style.display = document.getElementById('pos-tipo').value === 'B' ? 'block' : 'none';
+}
+
+// Product Search & Barcode Scanner
+const scanInput = document.getElementById('pos-scan');
+const prodDd = document.getElementById('pos-prod-dd');
+
+async function searchProd(autoAddExact = false) {
+  const q = scanInput.value.trim();
+  if (!q) { prodDd.classList.remove('open'); return; }
+  try {
+    const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
+    if (autoAddExact && res.exact_match && res.items.length === 1) {
+      selectProdFromDd(res.items[0], true);
+      return;
+    }
+    if (!res.items.length) {
+      prodDd.innerHTML = '<div class="pos-dd-item" style="color:var(--text-subtle)">Sin coincidencias</div>';
+      prodDd.classList.add('open');
+      return;
+    }
+    const lista = Number(document.getElementById('pos-lista').value || 1);
+    prodDd.innerHTML = res.items.map((p, i) => `
+      <div class="pos-dd-item" data-idx="${i}">
+        <div>
+          <strong>${ERP.escapeHtml(p.codigo)}</strong> - ${ERP.escapeHtml(p.nombre)}
+          <div style="font-size:11.5px;color:var(--text-subtle)">Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} | Stock: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong></div>
+        </div>
+        <div class="num" style="font-weight:700;color:var(--primary)">${ERP.fmtArs(getPriceForList(p, lista))}</div>
+      </div>`).join('');
+    prodDd.querySelectorAll('.pos-dd-item').forEach((el, i) => {
+      el.onclick = () => selectProdFromDd(res.items[i], false);
+    });
+    prodDd.classList.add('open');
+    if (autoAddExact && res.items.length === 1) {
+      selectProdFromDd(res.items[0], true);
+    }
+  } catch (err) {
+    ERP.toast(err.message, 'error');
+  }
+}
+
+function selectProdFromDd(p, addImmediately) {
+  POS.selectedProd = p;
+  scanInput.value = `${p.codigo} - ${p.nombre}`;
+  prodDd.classList.remove('open');
+  const presSel = document.getElementById('pos-pres');
+  presSel.innerHTML = `<option value="">${ERP.escapeHtml(p.unidad)} (x1)</option>`;
+  (p.presentaciones || []).forEach(pr => {
+    presSel.innerHTML += `<option value="${pr.id}" data-fac="${pr.factor_conversion}" data-uni="${ERP.escapeHtml(pr.unidad)}" data-nom="${ERP.escapeHtml(pr.nombre)}" data-ovr="${ERP.escapeHtml(pr.precio_override || '')}">${ERP.escapeHtml(pr.nombre)} (x${ERP.fmtQty(pr.factor_conversion)})</option>`;
+  });
+  if (addImmediately) addSelectedProduct();
+  else document.getElementById('pos-qty').focus();
+}
+
+function addSelectedProduct() {
+  if (!POS.selectedProd) {
+    if (scanInput.value.trim()) searchProd(true);
+    return;
+  }
+  const p = POS.selectedProd;
+  const qty = Number(document.getElementById('pos-qty').value || 1);
+  if (Number.isNaN(qty) || qty <= 0) { ERP.toast('Cantidad inválida', 'warning'); return; }
+  const desc = Number(document.getElementById('pos-item-desc').value || 0);
+  const lista = Number(document.getElementById('pos-lista').value || 1);
+
+  const presSel = document.getElementById('pos-pres');
+  const presOpt = presSel.selectedOptions[0];
+  let presId = p.presentacion_id || null;
+  let fac = Number(p.factor_conversion || 1);
+  let uni = p.unidad || 'U';
+  let nombre = p.nombre;
+  let p1 = Number(p.precio_l1), p2 = Number(p.precio_l2), p3 = Number(p.precio_l3);
+
+  if (presSel.value) {
+    presId = Number(presSel.value);
+    fac = Number(presOpt.dataset.fac || 1);
+    uni = presOpt.dataset.uni || 'CJA';
+    nombre = `${p.nombre} [${presOpt.dataset.nom}]`;
+    const ovr = Number(presOpt.dataset.ovr || 0);
+    if (ovr > 0) { p1 = p2 = p3 = ovr; }
+    else { p1 *= fac; p2 *= fac; p3 *= fac; }
+  }
+
+  const prices = { 1: p1, 2: p2, 3: p3 };
+  const existing = POS.cart.find(x => x.producto_id === p.producto_id && x.presentacion_id === presId && x.desc_pct === desc);
+  if (existing) {
+    existing.cantidad += qty;
+  } else {
+    const esServ = (p.tipo_item || 'producto') === 'servicio';
+    POS.cart.push({
+      producto_id: p.producto_id,
+      presentacion_id: presId,
+      codigo: p.codigo,
+      descripcion: nombre,
+      es_servicio: esServ,
+      unidad: uni,
+      factor_conversion: fac,
+      permite_decimal: esServ ? 1 : Number(p.permite_decimal || 0),
+      cantidad: qty,
+      precio_unitario: prices[lista] || p1,
+      prices,
+      desc_pct: desc,
+      iva_alicuota: Number(p.iva_alicuota || 21),
+      stock: Number(p.stock || 0),
+      stock_minimo: Number(p.stock_minimo || 0),
+    });
+  }
+
+  POS.selectedProd = null;
+  scanInput.value = '';
+  document.getElementById('pos-qty').value = '1';
+  document.getElementById('pos-item-desc').value = '0';
+  presSel.innerHTML = '<option value="">Unidad base</option>';
+  renderCart();
+  focusScan();
+}
+
+scanInput.addEventListener('input', ERP.debounce(() => { POS.selectedProd = null; searchProd(false); }, 180));
+scanInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); searchProd(true); }
+});
+
+// Client search dropdown
+const cliInput = document.getElementById('pos-cli-search');
+const cliDd = document.getElementById('pos-cli-dd');
+cliInput.addEventListener('input', ERP.debounce(async () => {
+  const q = cliInput.value.trim();
+  if (!q) { cliDd.classList.remove('open'); return; }
+  try {
+    const res = await ERP.api(`/api/clientes?q=${encodeURIComponent(q)}&page_size=12`);
+    cliDd.innerHTML = res.items.map((c, i) => `
+      <div class="pos-dd-item" data-i="${i}">
+        <div><strong>${ERP.escapeHtml(c.nombre)}</strong> <span style="color:var(--text-subtle)">${ERP.escapeHtml(c.cuit_dni)} (${ERP.escapeHtml(c.condicion_iva)})</span></div>
+        <div class="num">${Number(c.saldo_cc) > 0 ? `<span class="badge badge-red">${ERP.fmtArs(c.saldo_cc)}</span>` : '<span class="badge badge-green">OK</span>'}</div>
+      </div>`).join('') || '<div class="pos-dd-item">Sin clientes</div>';
+    cliDd.querySelectorAll('.pos-dd-item').forEach((el, i) => {
+      if (res.items[i]) el.onclick = () => { setCliente(res.items[i]); cliDd.classList.remove('open'); focusScan(); };
+    });
+    cliDd.classList.add('open');
+  } catch (_) {}
+}, 200));
+
+document.getElementById('pos-lista').addEventListener('change', repriceCart);
+document.getElementById('pos-tipo').addEventListener('change', updateTotalsUI);
+document.getElementById('pos-desc-global').addEventListener('input', updateTotalsUI);
+
+// Confirm / Mixed Payment Modal [F6]
+function openConfirmModal() {
+  if (!POS.cart.length) { ERP.toast('Agregá al menos un producto primero', 'warning'); return; }
+  const tipo = document.getElementById('pos-tipo').value;
+  const s = calcCartSummary();
+  const isNF = (tipo === 'PRESUP' || tipo === 'REMITO');
+  document.getElementById('cobro-non-fiscal-box').style.display = isNF ? 'block' : 'none';
+  document.getElementById('cobro-pagos-box').style.display = isNF ? 'none' : 'block';
+  document.getElementById('cobro-title').textContent = isNF ? `Emitir ${tipo}` : `Cobrar Comprobante ${tipo}`;
+  document.getElementById('cobro-nf-label').textContent = tipo === 'PRESUP'
+    ? 'Se emitirá como Presupuesto (no descuenta stock ni ingresa a caja).'
+    : 'Se emitirá como Remito X (descuenta stock, sin cobro inmediato).';
+
+  if (!isNF) {
+    POS.pagos = [{ medio: 'efectivo', monto: Number(s.total.toFixed(2)), referencia: '', voucher_codigo: '', cheque: {} }];
+    document.getElementById('cobro-recibido').value = '';
+    renderPagosRows();
+  }
+  ERP.openModal('modal-cobro');
+}
+
+function addPagoRow() {
+  const s = calcCartSummary();
+  const sum = POS.pagos.reduce((a, b) => a + Number(b.monto || 0), 0);
+  const rem = Math.max(0, Number((s.total - sum).toFixed(2)));
+  POS.pagos.push({ medio: 'transferencia', monto: rem, referencia: '', voucher_codigo: '', cheque: {} });
+  renderPagosRows();
+}
+
+function renderPagosRows() {
+  const box = document.getElementById('pagos-rows');
+  box.innerHTML = POS.pagos.map((p, i) => {
+    const rpct = Number(POS.recargos[p.medio] || 0);
+    const extra = p.medio === 'voucher'
+      ? `<input class="input input-sm mono" placeholder="Código Voucher" value="${ERP.escapeHtml(p.voucher_codigo || '')}" oninput="POS.pagos[${i}].voucher_codigo=this.value">`
+      : p.medio === 'cheque'
+      ? `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px">
+          <input class="input input-sm" placeholder="Banco" value="${ERP.escapeHtml(p.cheque.banco || '')}" oninput="POS.pagos[${i}].cheque.banco=this.value">
+          <input class="input input-sm mono" placeholder="Nro Cheque" value="${ERP.escapeHtml(p.cheque.numero || '')}" oninput="POS.pagos[${i}].cheque.numero=this.value">
+          <input type="date" class="input input-sm" value="${ERP.escapeHtml(p.cheque.fecha_cobro || '')}" onchange="POS.pagos[${i}].cheque.fecha_cobro=this.value">
+         </div>`
+      : `<input class="input input-sm" placeholder="Ref / Cupón / Nro op." value="${ERP.escapeHtml(p.referencia || '')}" oninput="POS.pagos[${i}].referencia=this.value">`;
+
+    return `<div style="border:1px solid var(--border);padding:8px;border-radius:8px">
+      <div style="display:grid;grid-template-columns:1.2fr 1fr 1.4fr auto;gap:8px;align-items:center">
+        <select class="select select-sm" onchange="POS.pagos[${i}].medio=this.value;renderPagosRows()">
+          ${['efectivo','debito','credito','transferencia','mp','cta_cte','cheque','voucher'].map(m =>
+            `<option value="${m}" ${p.medio === m ? 'selected' : ''}>${m.toUpperCase()} ${POS.recargos[m] ? `(+${POS.recargos[m]}%)` : ''}</option>`
+          ).join('')}
+        </select>
+        <input type="number" step="0.01" class="input input-sm num" value="${p.monto}" oninput="POS.pagos[${i}].monto=Number(this.value||0);recalcCobroUI()">
+        <div>${p.medio === 'cheque' ? `<span class="badge badge-blue">Recargo ${rpct}%</span>` : extra}</div>
+        <button type="button" class="btn btn-xs btn-ghost" style="color:var(--red)" onclick="POS.pagos.splice(${i},1);renderPagosRows()">&times;</button>
+      </div>
+      ${p.medio === 'cheque' ? extra : ''}
+    </div>`;
+  }).join('');
+  recalcCobroUI();
+}
+
+function recalcCobroUI() {
+  const s = calcCartSummary();
+  let sumBase = 0, sumRec = 0, efTotal = 0;
+  POS.pagos.forEach(p => {
+    const m = Number(p.monto || 0);
+    const rpct = Number(POS.recargos[p.medio] || 0);
+    const rm = m * rpct / 100;
+    sumBase += m;
+    sumRec += rm;
+    if (p.medio === 'efectivo') efTotal += m;
+  });
+  const totalFinal = s.total + sumRec;
+  const rest = Math.max(0, s.total - sumBase);
+  const recibido = Number(document.getElementById('cobro-recibido').value || 0);
+  const vuelto = recibido > efTotal ? recibido - efTotal : 0;
+
+  document.getElementById('cobro-base').textContent = ERP.fmtArs(s.total);
+  document.getElementById('cobro-recargo').textContent = ERP.fmtArs(sumRec);
+  document.getElementById('cobro-total-final').textContent = ERP.fmtArs(totalFinal);
+  document.getElementById('cobro-restante').textContent = ERP.fmtArs(rest);
+  document.getElementById('cobro-vuelto').textContent = ERP.fmtArs(vuelto);
+}
+
+async function submitVenta(reservar = false) {
+  const tipo = document.getElementById('pos-tipo').value;
+  const isNF = reservar || tipo === 'PRESUP' || tipo === 'REMITO';
+  const btn = document.getElementById('btn-finalizar-venta');
+  btn.disabled = true;
+  try {
+    const payload = {
+      tipo,
+      cliente_id: POS.cliente ? POS.cliente.id : null,
+      lista_precio: Number(document.getElementById('pos-lista').value || 1),
+      transporte: document.getElementById('pos-transporte').value.trim(),
+      desc_global_pct: String(document.getElementById('pos-desc-global').value || 0),
+      observaciones: (isNF ? document.getElementById('cobro-obs-nf').value : document.getElementById('cobro-obs').value).trim(),
+      reservar,
+      origen_documento_id: POS.origenDocId,
+      items: POS.cart.map(it => ({
+        producto_id: it.producto_id,
+        presentacion_id: it.presentacion_id,
+        codigo: it.codigo,
+        descripcion: it.descripcion,
+        es_servicio: Boolean(it.es_servicio),
+        unidad: it.unidad,
+        factor_conversion: String(it.factor_conversion),
+        cantidad: String(it.cantidad),
+        precio_unitario: String(it.precio_unitario),
+        desc_pct: String(it.desc_pct || 0),
+        iva_alicuota: String(it.iva_alicuota || 21),
+      })),
+      pagos: isNF ? [] : POS.pagos.filter(p => Number(p.monto) > 0).map(p => ({
+        medio: p.medio,
+        monto: String(p.monto),
+        voucher_codigo: p.voucher_codigo || '',
+        referencia: p.referencia || '',
+        cheque: p.medio === 'cheque' ? p.cheque : null,
+      })),
+    };
+    const res = await ERP.api('/api/ventas', { method: 'POST', body: payload });
+    POS.lastVenta = res.venta;
+    ERP.closeModal('modal-cobro');
+    POS.cart = [];
+    POS.origenDocId = null;
+    document.getElementById('pos-desc-global').value = '0';
+    renderCart();
+    if (reservar) {
+      ERP.toast(`Ticket reservado: ${res.venta.numero_completo}`, 'warning');
+      initPos();
+    } else {
+      ERP.toast(`Emitido: ${res.venta.numero_completo}`, 'success');
+      showComprobanteModal(res.venta);
+      initPos();
+    }
+  } catch (err) {
+    ERP.toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showComprobanteModal(v) {
+  document.getElementById('cbte-modal-title').textContent = `Comprobante ${v.numero_completo}`;
+  const waMsg = `Hola ${v.cliente_nombre}! Te enviamos el detalle de tu comprobante ${v.numero_completo} por ${ERP.fmtArs(v.total)}. Gracias por tu compra!`;
+  const waHref = POS.cliente && POS.cliente.whatsapp ? ERP.whatsappLink(POS.cliente.whatsapp, waMsg) : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+  document.getElementById('cbte-modal-body').innerHTML = `
+    <div style="text-align:center;margin-bottom:14px">
+      <div style="font-size:13px;color:var(--text-subtle)">${ERP.escapeHtml(v.cliente_nombre)}</div>
+      <div style="font-size:28px;font-weight:800;color:var(--emerald)" class="tabular">${ERP.fmtArs(v.total)}</div>
+      ${v.cae ? `<div class="badge badge-green">CAE: ${ERP.escapeHtml(v.cae)} (Vto: ${ERP.escapeHtml(v.cae_vto)})</div>` : `<div class="badge badge-blue">Modo: ${ERP.escapeHtml(v.arca_estado)}</div>`}
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <button type="button" class="btn btn-primary" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/80mm','Ticket 80mm ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Vista Previa 80mm</button>
+      <button type="button" class="btn" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/a4','Factura A4 ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Vista Previa A4</button>
+      <a class="btn btn-success" style="grid-column:span 2" target="_blank" href="${waHref}">Enviar por WhatsApp (wa.me)</a>
+    </div>`;
+  ERP.openModal('modal-cbte');
+}
+
+async function openSwitchCashier() {
+  try {
+    const res = await ERP.api('/api/auth/active-users');
+    document.getElementById('sw-user').innerHTML = res.items.map(u => `<option value="${ERP.escapeHtml(u.username)}">${ERP.escapeHtml(u.nombre)} (${ERP.escapeHtml(u.rol)})</option>`).join('');
+    document.getElementById('sw-pass').value = '';
+    ERP.openModal('modal-switch-user');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function submitSwitchCashier(btn) {
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/auth/switch-user', { method: 'POST', body: {
+        username: document.getElementById('sw-user').value,
+        password: document.getElementById('sw-pass').value,
+      }});
+      ERP.setCsrf(res.csrf_token);
+      document.getElementById('pos-active-user').textContent = res.user.nombre;
+      ERP.closeModal('modal-switch-user');
+      ERP.toast(`Cajero activo: ${res.user.nombre} (carrito intacto)`, 'success');
+      focusScan();
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function clearCartConfirm() {
+  if (!POS.cart.length) return;
+  const ok = await ERP.confirmDialog({ title: 'Limpiar Mostrador', message: '¿Descartar todos los ítems cargados en el ticket actual?', confirmText: 'Limpiar', danger: true });
+  if (ok) { POS.cart = []; POS.origenDocId = null; renderCart(); focusScan(); }
+}
+
+function reservarTicket() {
+  if (!POS.cart.length) { ERP.toast('El ticket está vacío', 'warning'); return; }
+  submitVenta(true);
+}
+
+async function openRecuperarModal() {
+  try {
+    const res = await ERP.api('/api/ventas?estado=reservada&page_size=30');
+    document.getElementById('listpos-title').textContent = 'Tickets Reservados';
+    document.getElementById('listpos-body').innerHTML = res.items.length
+      ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Nro</th><th>Fecha</th><th>Cliente</th><th class="num">Total</th><th></th></tr></thead><tbody>
+          ${res.items.map(v => `<tr>
+            <td class="mono">${ERP.escapeHtml(v.numero_completo)}</td>
+            <td>${ERP.escapeHtml(v.fecha)}</td>
+            <td>${ERP.escapeHtml(v.cliente_nombre)}</td>
+            <td class="num">${ERP.fmtArs(v.total)}</td>
+            <td><button class="btn btn-xs btn-primary" onclick="loadDocumentIntoPos(${v.id});ERP.closeModal('modal-list-pos')">Recuperar</button></td>
+          </tr>`).join('')}
+        </tbody></table></div>`
+      : '<div class="empty-state">No hay tickets reservados.</div>';
+    ERP.openModal('modal-list-pos');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function openPresupuestosModal() {
+  try {
+    const res = await ERP.api('/api/ventas?tipo=PRESUP&estado=pendiente&page_size=30');
+    document.getElementById('listpos-title').textContent = 'Presupuestos Pendientes';
+    document.getElementById('listpos-body').innerHTML = res.items.length
+      ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Nro</th><th>Fecha</th><th>Cliente</th><th class="num">Total</th><th></th></tr></thead><tbody>
+          ${res.items.map(v => `<tr>
+            <td class="mono">${ERP.escapeHtml(v.numero_completo)}</td>
+            <td>${ERP.escapeHtml(v.fecha.slice(0,10))}</td>
+            <td>${ERP.escapeHtml(v.cliente_nombre)}</td>
+            <td class="num">${ERP.fmtArs(v.total)}</td>
+            <td><button class="btn btn-xs btn-primary" onclick="loadDocumentIntoPos(${v.id});ERP.closeModal('modal-list-pos')">Cargar al POS</button></td>
+          </tr>`).join('')}
+        </tbody></table></div>`
+      : '<div class="empty-state">No hay presupuestos pendientes.</div>';
+    ERP.openModal('modal-list-pos');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function loadDocumentIntoPos(docId) {
+  try {
+    const data = await ERP.api(`/api/ventas/${docId}`);
+    POS.origenDocId = data.venta.id;
+    if (data.venta.cliente_id) {
+      const cd = await ERP.api(`/api/clientes/${data.venta.cliente_id}`);
+      if (cd.cliente) setCliente(cd.cliente);
+    }
+    POS.cart = data.items.map(it => ({
+      producto_id: it.producto_id,
+      presentacion_id: it.presentacion_id,
+      codigo: it.codigo,
+      descripcion: it.descripcion,
+      unidad: it.unidad,
+      factor_conversion: Number(it.factor_conversion || 1),
+      permite_decimal: 1,
+      cantidad: Number(it.cantidad),
+      precio_unitario: Number(it.precio_unitario),
+      desc_pct: Number(it.desc_pct || 0),
+      iva_alicuota: Number(it.iva_alicuota || 21),
+    }));
+    renderCart();
+    ERP.toast(`Cargado ${data.venta.numero_completo} en mostrador`, 'info');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function openComprobantesModal() {
+  if (POS.lastVenta) { showComprobanteModal(POS.lastVenta); return; }
+  const res = await ERP.api('/api/ventas?page_size=15');
+  document.getElementById('listpos-title').textContent = 'Últimos Comprobantes [F9]';
+  document.getElementById('listpos-body').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>Nro</th><th>Cliente</th><th class="num">Total</th><th>PDF</th></tr></thead><tbody>
+    ${res.items.map(v => `<tr>
+      <td class="mono">${ERP.escapeHtml(v.numero_completo)}</td>
+      <td>${ERP.escapeHtml(v.cliente_nombre)}</td>
+      <td class="num">${ERP.fmtArs(v.total)}</td>
+      <td><a class="btn btn-xs btn-primary" target="_blank" href="/api/ventas/${v.id}/pdf/80mm">80mm</a> <a class="btn btn-xs" target="_blank" href="/api/ventas/${v.id}/pdf/a4">A4</a></td>
+    </tr>`).join('')}
+  </tbody></table></div>`;
+  ERP.openModal('modal-list-pos');
+}
+
+async function openVouchersModal() {
+  const res = await ERP.api('/api/vouchers');
+  document.getElementById('listpos-title').textContent = 'Vouchers Emitidos';
+  document.getElementById('listpos-body').innerHTML = res.items.length
+    ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Código</th><th>Cliente</th><th class="num">Original</th><th class="num">Saldo</th><th>Estado</th></tr></thead><tbody>
+      ${res.items.map(v => `<tr><td class="mono"><strong>${ERP.escapeHtml(v.codigo)}</strong></td><td>${ERP.escapeHtml(v.cliente_nombre || '-')}</td><td class="num">${ERP.fmtArs(v.monto_original)}</td><td class="num">${ERP.fmtArs(v.saldo_disponible)}</td><td>${ERP.estadoBadge(v.estado)}</td></tr>`).join('')}
+    </tbody></table></div>`
+    : '<div class="empty-state">No hay vouchers registrados.</div>';
+  ERP.openModal('modal-list-pos');
+}
+
+// Caja Control & Cierre Z
+async function openCajaControlModal() {
+  const body = document.getElementById('caja-modal-body');
+  body.innerHTML = 'Cargando...';
+  ERP.openModal('modal-caja');
+  try {
+    const d = await ERP.api('/api/caja/actual');
+    POS.caja = d.caja_abierta;
+    updateCajaBadge();
+    if (!d.caja_abierta) {
+      body.innerHTML = `
+        <div class="card" style="margin-bottom:14px">
+          <h4 style="margin:0 0 10px">Abrir Nuevo Turno de Caja</h4>
+          <div class="form-group"><label class="form-label">Fondo Inicial Efectivo ($)</label><input id="caja-init-m" type="number" step="0.01" class="input num" value="0"></div>
+          <div class="form-group" style="margin-top:8px"><label class="form-label">Observaciones</label><input id="caja-init-obs" class="input"></div>
+          <button class="btn btn-success" style="margin-top:12px;width:100%" onclick="abrirCaja()">Abrir Turno de Caja</button>
+        </div>
+        ${renderCajaHistorial(d.historial)}`;
+    } else {
+      const c = d.caja_abierta;
+      body.innerHTML = `
+        <div class="grid-2" style="margin-bottom:12px">
+          <div class="kpi-card"><div class="kpi-label">Fondo Inicial</div><div class="kpi-val">${ERP.fmtArs(c.monto_inicial)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Saldo Teórico Efectivo</div><div class="kpi-val" style="color:var(--emerald)">${ERP.fmtArs(c.saldo_teorico)}</div></div>
+        </div>
+        <div class="table-wrap" style="margin-bottom:12px"><table class="tbl"><tbody>
+          <tr><td>Ventas Efectivo</td><td class="num">${ERP.fmtArs(c.total_ventas_efectivo)}</td></tr>
+          <tr><td>Ventas Otros Medios</td><td class="num">${ERP.fmtArs(c.total_ventas_otros)}</td></tr>
+          <tr><td>Cobranzas Efectivo</td><td class="num">${ERP.fmtArs(c.total_cobranzas_ef)}</td></tr>
+          <tr><td>Ingresos de Caja</td><td class="num">${ERP.fmtArs(c.total_ingresos)}</td></tr>
+          <tr><td>Retiros / Devoluciones</td><td class="num" style="color:var(--red)">-${ERP.fmtArs(c.total_retiros)}</td></tr>
+        </tbody></table></div>
+        <div class="card" style="background:var(--surface-2)">
+          <h4 style="margin:0 0 8px">Cerrar Turno y Emitir Cierre Z</h4>
+          <div class="form-group"><label class="form-label">Efectivo Contado Real ($)</label><input id="caja-contado" type="number" step="0.01" class="input num" value="${c.saldo_teorico}"></div>
+          <div class="form-group" style="margin-top:8px"><label class="form-label">Observaciones de cierre</label><input id="caja-cierre-obs" class="input"></div>
+          <button class="btn btn-danger" style="margin-top:10px;width:100%" onclick="cerrarCajaZ()">Confirmar Cierre Z</button>
+        </div>`;
+    }
+  } catch (err) { body.innerHTML = ERP.escapeHtml(err.message); }
+}
+
+function renderCajaHistorial(hist) {
+  if (!hist || !hist.length) return '';
+  return `<h4 style="margin:8px 0">Últimos Cierres Z</h4><div class="table-wrap"><table class="tbl"><thead><tr><th>Z</th><th>Cierre</th><th class="num">Teórico</th><th class="num">Dif.</th><th>PDF</th></tr></thead><tbody>
+    ${hist.filter(h => h.estado === 'cerrada').slice(0, 6).map(h => `<tr>
+      <td class="mono">#${h.nro_cierre_z || h.id}</td>
+      <td>${ERP.escapeHtml((h.fecha_cierre || '').slice(0,16))}</td>
+      <td class="num">${ERP.fmtArs(h.saldo_teorico)}</td>
+      <td class="num">${ERP.fmtArs(h.diferencia)}</td>
+      <td><a class="btn btn-xs" target="_blank" href="/api/caja/${h.id}/cierre-z.pdf">PDF</a></td>
+    </tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+async function abrirCaja() {
+  try {
+    await ERP.api('/api/caja/abrir', { method: 'POST', body: { monto_inicial: document.getElementById('caja-init-m').value, observaciones: document.getElementById('caja-init-obs').value } });
+    ERP.toast('Caja abierta correctamente', 'success');
+    openCajaControlModal();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function cerrarCajaZ() {
+  try {
+    const res = await ERP.api('/api/caja/cerrar', { method: 'POST', body: { saldo_contado: document.getElementById('caja-contado').value, observaciones: document.getElementById('caja-cierre-obs').value } });
+    ERP.toast(`Cierre Z #${res.cierre.nro_cierre_z} generado`, 'success');
+    ERP.previewPdf(`/api/caja/${res.cierre.id}/cierre-z.pdf`, `Cierre Z #${res.cierre.nro_cierre_z}`);
+    openCajaControlModal();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function openCajaMovModal(tipo) {
+  document.getElementById('cajamov-tipo').value = tipo;
+  document.getElementById('cajamov-title').textContent = tipo === 'retiro' ? 'Retiro de Efectivo [F11]' : 'Ingreso de Efectivo [Shift+F11]';
+  document.getElementById('cajamov-monto').value = '';
+  document.getElementById('cajamov-concepto').value = '';
+  ERP.openModal('modal-caja-mov');
+}
+
+async function submitCajaMov() {
+  try {
+    await ERP.api('/api/caja/movimiento', { method: 'POST', body: {
+      tipo: document.getElementById('cajamov-tipo').value,
+      monto: document.getElementById('cajamov-monto').value,
+      concepto: document.getElementById('cajamov-concepto').value,
+    }});
+    ERP.toast('Movimiento de caja registrado', 'success');
+    ERP.closeModal('modal-caja-mov');
+    initPos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+// Devolucion / NC [F10]
+let devVentaId = null;
+function openDevolucionModal() {
+  document.getElementById('dev-detail').style.display = 'none';
+  ERP.openModal('modal-devolucion');
+  buscarVentasDevolucion();
+}
+
+async function buscarVentasDevolucion() {
+  const q = document.getElementById('dev-search').value.trim();
+  const res = await ERP.api(`/api/ventas?tipo=A,B,C,X&estado=confirmada&q=${encodeURIComponent(q)}&page_size=10`);
+  document.getElementById('dev-results').innerHTML = `<div class="table-wrap"><table class="tbl"><tbody>
+    ${res.items.map(v => `<tr>
+      <td class="mono">${ERP.escapeHtml(v.numero_completo)}</td>
+      <td>${ERP.escapeHtml(v.cliente_nombre)}</td>
+      <td class="num">${ERP.fmtArs(v.total)}</td>
+      <td><button class="btn btn-xs btn-primary" onclick="selectVentaDev(${v.id})">Seleccionar</button></td>
+    </tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+async function selectVentaDev(id) {
+  devVentaId = id;
+  const d = await ERP.api(`/api/ventas/${id}`);
+  document.getElementById('dev-orig-title').textContent = `${d.venta.numero_completo} - ${d.venta.cliente_nombre}`;
+  document.getElementById('dev-items-body').innerHTML = d.items.map(it => {
+    const disp = Math.max(0, Number(it.cantidad) - Number(it.cant_devuelta || 0));
+    return `<tr>
+      <td>${ERP.escapeHtml(it.descripcion)}</td>
+      <td class="num">${ERP.fmtQty(it.cantidad)}</td>
+      <td class="num">${ERP.fmtQty(disp)}</td>
+      <td class="num"><input type="number" step="any" min="0" max="${disp}" value="0" data-vi="${it.id}" class="input input-sm num dev-qty-in" style="width:80px"></td>
+    </tr>`;
+  }).join('');
+  document.getElementById('dev-detail').style.display = 'block';
+}
+
+async function submitDevolucion() {
+  const items = [];
+  document.querySelectorAll('.dev-qty-in').forEach(inp => {
+    const q = Number(inp.value || 0);
+    if (q > 0) items.push({ venta_item_id: Number(inp.dataset.vi), cantidad: String(q) });
+  });
+  if (!items.length) { ERP.toast('Indicá al menos una cantidad a devolver', 'warning'); return; }
+  try {
+    const res = await ERP.api('/api/ventas/devolucion', { method: 'POST', body: {
+      venta_id: devVentaId,
+      items,
+      destino: document.getElementById('dev-destino').value,
+      motivo: document.getElementById('dev-motivo').value,
+    }});
+    ERP.closeModal('modal-devolucion');
+    ERP.toast(`Nota de Crédito ${res.nc.numero_completo} emitida` + (res.voucher ? ` | Voucher: ${res.voucher.codigo}` : ''), 'success', 6000);
+    showComprobanteModal(res.nc);
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+// Cobranza rapida [F12]
+async function openCobranzaModal() {
+  const res = await ERP.api('/api/clientes?solo_deudores=true&page_size=100');
+  const sel = document.getElementById('cob-cli');
+  sel.innerHTML = res.items.map(c => `<option value="${c.id}">${ERP.escapeHtml(c.nombre)} (Debe ${ERP.fmtArs(c.saldo_cc)})</option>`).join('')
+    || '<option value="">Sin clientes con deuda</option>';
+  document.getElementById('cob-monto').value = '';
+  ERP.openModal('modal-cobranza');
+}
+
+async function submitCobranzaPos() {
+  const cid = Number(document.getElementById('cob-cli').value);
+  const monto = document.getElementById('cob-monto').value;
+  if (!cid || Number(monto) <= 0) { ERP.toast('Completá cliente e importe', 'warning'); return; }
+  try {
+    const res = await ERP.api('/api/clientes/cobranzas', { method: 'POST', body: {
+      cliente_id: cid,
+      medios: [{ medio: document.getElementById('cob-medio').value, monto: String(monto) }],
+      observacion: document.getElementById('cob-obs').value,
+    }});
+    ERP.closeModal('modal-cobranza');
+    ERP.toast(`Recibo ${res.recibo.nro_recibo} emitido`, 'success');
+    ERP.previewPdf(`/api/clientes/recibos/${res.recibo.id}/pdf`, `Recibo ${res.recibo.nro_recibo}`);
+    initPos();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+// Quick Cliente & Producto
+function openQuickCliente() { ERP.openModal('modal-quick-cli'); }
+async function submitQuickCliente(btn) {
+  if (!ERP.validateContainer('modal-quick-cli')) return;
+  await ERP.withLoading(btn, async () => {
+    try {
+      const c = await ERP.api('/api/clientes', { method: 'POST', body: {
+        nombre: document.getElementById('qc-nombre').value,
+        cuit_dni: document.getElementById('qc-cuit').value,
+        condicion_iva: document.getElementById('qc-iva').value,
+        whatsapp: document.getElementById('qc-wa').value,
+      }});
+      setCliente(c);
+      ERP.closeModal('modal-quick-cli');
+      ERP.toast('Cliente creado y seleccionado', 'success');
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+function openQuickProdModal() { ERP.openModal('modal-quick-prod'); }
+async function submitQuickProd() {
+  try {
+    const p = await ERP.api('/api/productos', { method: 'POST', body: {
+      codigo: document.getElementById('qp-cod').value,
+      codigo_barras: document.getElementById('qp-bar').value,
+      nombre: document.getElementById('qp-nom').value,
+      costo_neto: document.getElementById('qp-costo').value,
+      precio_l1: document.getElementById('qp-p1').value,
+      stock: document.getElementById('qp-stk').value,
+    }});
+    ERP.closeModal('modal-quick-prod');
+    ERP.toast(`Producto ${p.codigo} creado`, 'success');
+    focusScan();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+// Real Keyboard Shortcuts (F5-F12, Shift+F2, Shift+F5, Shift+F11)
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'F5' && e.shiftKey) { e.preventDefault(); if (document.getElementById('modal-quick-prod')) openQuickProdModal(); return; }
+  if (e.key === 'F2' && e.shiftKey) { e.preventDefault(); openQuickCliente(); return; }
+  if (e.key === 'F11' && e.shiftKey) { e.preventDefault(); openCajaMovModal('ingreso'); return; }
+  if (e.key === 'F4') { e.preventDefault(); openManualItemModal(); }
+  else if (e.key === 'F5') { e.preventDefault(); addSelectedProduct(); }
+  else if (e.key === 'F6') { e.preventDefault(); openConfirmModal(); }
+  else if (e.key === 'F9') { e.preventDefault(); openComprobantesModal(); }
+  else if (e.key === 'F10') { e.preventDefault(); openDevolucionModal(); }
+  else if (e.key === 'F11') { e.preventDefault(); openCajaMovModal('retiro'); }
+  else if (e.key === 'F12') { e.preventDefault(); openCobranzaModal(); }
+});
+
+document.addEventListener('DOMContentLoaded', initPos);
+</script>
+</body>
+</html>

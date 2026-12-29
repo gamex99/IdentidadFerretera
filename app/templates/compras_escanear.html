@@ -1,0 +1,318 @@
+{% extends "base.html" %}
+{% block head_extra %}
+<style>
+  .ocr-split { display: grid; grid-template-columns: 1fr 1.25fr; gap: 16px; align-items: start; }
+  .ocr-viewer {
+    background: #1E293B; border-radius: 10px; overflow: hidden;
+    display: flex; flex-direction: column; min-height: 460px; max-height: 78dvh;
+  }
+  .ocr-viewer-bar {
+    padding: 8px 12px; background: #0F172A; color: #fff;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .ocr-canvas-wrap {
+    flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 12px;
+  }
+  #ocr-img { max-width: 100%; transition: transform 0.18s ease; transform-origin: center center; }
+  @media (max-width: 960px) { .ocr-split { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card" style="margin-bottom:14px">
+  <div class="toolbar" style="margin-bottom:0">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <a href="/compras" class="btn btn-sm">&larr; Volver a Compras</a>
+      <h3 class="card-title">Carga Asistida de Factura de Proveedor (Foto / PDF)</h3>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <label class="btn btn-sm btn-success" style="cursor:pointer">
+        Sacar Foto de Factura
+        <input type="file" id="ocr-camera-in" accept="image/*" capture="environment" style="display:none" onchange="handleOcrFile(this.files[0])">
+      </label>
+      <label class="btn btn-sm btn-primary" style="cursor:pointer">
+        Subir PDF / Imagen
+        <input type="file" id="ocr-file-in" accept="image/*,.pdf" style="display:none" onchange="handleOcrFile(this.files[0])">
+      </label>
+    </div>
+  </div>
+</div>
+
+<div id="ocr-loading" class="card" style="display:none;text-align:center;padding:34px">
+  <div class="spinner" style="width:28px;height:28px"></div>
+  <h4 style="margin:10px 0 4px">Procesando y extrayendo datos de la factura...</h4>
+  <p style="margin:0;color:var(--text-subtle);font-size:13px">Comprimiendo imagen, detectando CUIT, comprobante e ítems con auto-match.</p>
+</div>
+
+<div id="ocr-empty" class="card">
+  <div class="empty-state">
+    <h4>Subí una foto o PDF de tu factura/remito de proveedor</h4>
+    <p>Se pre-completará automáticamente proveedor, número, impuestos e ítems vinculados a tu catálogo para que revises lado a lado antes de guardar.</p>
+  </div>
+</div>
+
+<!-- VISTA DIVIDIDA LADO A LADO -->
+<div id="ocr-review" class="ocr-split" style="display:none">
+  <!-- IZQUIERDA: VISOR CON ZOOM Y ROTACION -->
+  <div class="ocr-viewer">
+    <div class="ocr-viewer-bar">
+      <span id="ocr-method-badge" class="badge badge-blue">OCR</span>
+      <div style="display:flex;gap:6px">
+        <button type="button" class="btn btn-xs" style="background:#334155;border-color:#475569;color:#fff" onclick="zoomOcr(0.2)">Zoom +</button>
+        <button type="button" class="btn btn-xs" style="background:#334155;border-color:#475569;color:#fff" onclick="zoomOcr(-0.2)">Zoom -</button>
+        <button type="button" class="btn btn-xs" style="background:#334155;border-color:#475569;color:#fff" onclick="rotateOcr()">Rotar 90°</button>
+        <button type="button" class="btn btn-xs" style="background:#334155;border-color:#475569;color:#fff" onclick="resetOcrView()">Reset</button>
+      </div>
+    </div>
+    <div class="ocr-canvas-wrap" id="ocr-canvas-wrap">
+      <img id="ocr-img" style="display:none" alt="Factura escaneada">
+      <iframe id="ocr-pdf" style="display:none;width:100%;height:68dvh;border:none;background:#fff"></iframe>
+    </div>
+  </div>
+
+  <!-- DERECHA: FORMULARIO EDITABLE VALIDADO -->
+  <div class="card" id="ocr-form-card">
+    <input type="hidden" id="ocr-adj-id">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px">
+      <h3 class="card-title">Revisión y Confirmación de Compra</h3>
+      <span id="ocr-prov-status" class="badge badge-slate"></span>
+    </div>
+
+    <div class="grid-2" style="gap:8px">
+      <div class="form-group">
+        <label class="form-label">Proveedor Existente</label>
+        <select id="of-prov" class="select select-sm" onchange="toggleNewProvBox()"></select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Comprobante (Tipo / Nro) *</label>
+        <div style="display:flex;gap:4px">
+          <select id="of-tipo" class="select select-sm" style="width:74px"><option value="FA">FA</option><option value="FB">FB</option><option value="FC">FC</option><option value="REM">REM</option></select>
+          <input id="of-nro" class="input input-sm mono" data-mask="code" data-required="1" placeholder="0001-00001234">
+        </div>
+      </div>
+    </div>
+
+    <div id="of-new-prov-box" class="card" style="display:none;background:var(--amber-soft);margin-top:8px;padding:10px">
+      <strong style="font-size:12px">Dar de alta proveedor al confirmar:</strong>
+      <div class="grid-2" style="gap:8px;margin-top:6px">
+        <div class="form-group"><label class="form-label">Razón Social *</label><input id="of-np-rs" class="input input-sm"></div>
+        <div class="form-group"><label class="form-label">CUIT (Mod. 11)</label><input id="of-np-cuit" class="input input-sm mono" data-mask="cuit"></div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="gap:8px;margin-top:8px">
+      <div class="form-group"><label class="form-label">Fecha Emisión *</label><input id="of-fecha" type="date" class="input input-sm" data-required="1"></div>
+      <div class="form-group"><label class="form-label">Moneda</label><input class="input input-sm" value="ARS ($ Peso Argentino)" readonly></div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px">
+      <strong style="font-size:13px">Ítems Detectados (Auto-Match Catálogo)</strong>
+      <button type="button" class="btn btn-xs btn-primary" onclick="addOcrItemRow()">+ Fila</button>
+    </div>
+    <div id="of-items-wrap" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto"></div>
+
+    <div class="grid-3" style="gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+      <div class="form-group"><label class="form-label">Percep. IIBB ($)</label><input id="of-piibb" type="number" step="0.01" min="0" class="input input-sm num" value="0" oninput="recalcOcrTot()"></div>
+      <div class="form-group"><label class="form-label">Percep. IVA ($)</label><input id="of-piva" type="number" step="0.01" min="0" class="input input-sm num" value="0" oninput="recalcOcrTot()"></div>
+      <div class="form-group"><label class="form-label">Ret. Ganancias ($)</label><input id="of-rgan" type="number" step="0.01" min="0" class="input input-sm num" value="0" oninput="recalcOcrTot()"></div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding:10px;background:var(--surface-2);border-radius:8px">
+      <div style="font-size:12.5px">Total detectado OCR: <strong class="tabular" id="of-ocr-tot">$ 0,00</strong></div>
+      <div style="font-size:16px;font-weight:800;color:var(--emerald)">Total Calculado: <span class="tabular" id="of-calc-tot">$ 0,00</span></div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <a href="/compras" class="btn">Cancelar</a>
+      <button type="button" class="btn btn-success" onclick="confirmScannedCompra(this)">Confirmar Compra y Actualizar Stock</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let OCR_PROVS = [], OCR_PRODS = [], ocrScale = 1, ocrRot = 0;
+
+async function initOcrPage() {
+  const [pRes, prRes] = await Promise.all([
+    ERP.api('/api/proveedores'),
+    ERP.api('/api/productos?page_size=300'),
+  ]);
+  OCR_PROVS = pRes.items || [];
+  OCR_PRODS = prRes.items || [];
+}
+
+function zoomOcr(delta) {
+  ocrScale = Math.max(0.5, Math.min(3.0, ocrScale + delta));
+  applyOcrTransform();
+}
+function rotateOcr() { ocrRot = (ocrRot + 90) % 360; applyOcrTransform(); }
+function resetOcrView() { ocrScale = 1; ocrRot = 0; applyOcrTransform(); }
+function applyOcrTransform() {
+  const img = document.getElementById('ocr-img');
+  img.style.transform = `scale(${ocrScale}) rotate(${ocrRot}deg)`;
+}
+
+async function handleOcrFile(file) {
+  if (!file) return;
+  document.getElementById('ocr-empty').style.display = 'none';
+  document.getElementById('ocr-review').style.display = 'none';
+  document.getElementById('ocr-loading').style.display = 'block';
+
+  const fd = new FormData();
+  fd.append('file', file);
+  try {
+    const res = await ERP.api('/api/compras/escanear', { method: 'POST', body: fd });
+    renderOcrReview(res);
+  } catch (err) {
+    ERP.toast(err.message, 'error');
+    document.getElementById('ocr-empty').style.display = 'block';
+  } finally {
+    document.getElementById('ocr-loading').style.display = 'none';
+  }
+}
+
+function renderOcrReview(res) {
+  const adj = res.adjunto;
+  const ex = res.extraido;
+  document.getElementById('ocr-adj-id').value = adj.id;
+  document.getElementById('ocr-method-badge').textContent = `Método: ${adj.metodo_extraccion.toUpperCase()} (${Math.round(adj.tamano_bytes/1024)} KB)`;
+
+  const img = document.getElementById('ocr-img');
+  const pdf = document.getElementById('ocr-pdf');
+  resetOcrView();
+  if (adj.mime_type === 'application/pdf') {
+    img.style.display = 'none';
+    pdf.src = adj.preview_url;
+    pdf.style.display = 'block';
+  } else {
+    pdf.style.display = 'none';
+    img.src = adj.preview_url;
+    img.style.display = 'block';
+  }
+
+  // Supplier select + auto-match
+  const provSel = document.getElementById('of-prov');
+  provSel.innerHTML = '<option value="">+ Crear proveedor nuevo...</option>' +
+    OCR_PROVS.map(p => `<option value="${p.id}">${ERP.escapeHtml(p.razon_social)} (${ERP.escapeHtml(p.cuit || '-')})</option>`).join('');
+
+  const pStatus = document.getElementById('ocr-prov-status');
+  if (ex.proveedor_match) {
+    provSel.value = String(ex.proveedor_match.id);
+    pStatus.textContent = `Proveedor vinculado por CUIT`;
+    pStatus.className = 'badge badge-green';
+  } else {
+    provSel.value = '';
+    pStatus.textContent = 'Proveedor nuevo detectado';
+    pStatus.className = 'badge badge-amber';
+  }
+  document.getElementById('of-np-rs').value = ex.proveedor_razon_social || '';
+  document.getElementById('of-np-cuit').value = ex.proveedor_cuit || '';
+  toggleNewProvBox();
+
+  document.getElementById('of-tipo').value = ['FA','FB','FC','REM'].includes(ex.tipo_cbte) ? ex.tipo_cbte : 'FA';
+  document.getElementById('of-nro').value = ex.nro_cbte || '';
+  document.getElementById('of-fecha').value = ex.fecha || new Date().toISOString().slice(0,10);
+  document.getElementById('of-piibb').value = ex.percepcion_iibb || '0';
+  document.getElementById('of-piva').value = ex.percepcion_iva || '0';
+  document.getElementById('of-ocr-tot').textContent = ERP.fmtArs(ex.total || 0);
+
+  const wrap = document.getElementById('of-items-wrap');
+  wrap.innerHTML = '';
+  const items = ex.items && ex.items.length ? ex.items : [{ descripcion: '', cantidad: '1', precio_unit: '0', alicuota_iva: '21', match_status: 'nuevo' }];
+  items.forEach(addOcrItemRow);
+  recalcOcrTot();
+
+  document.getElementById('ocr-review').style.display = 'grid';
+}
+
+function toggleNewProvBox() {
+  document.getElementById('of-new-prov-box').style.display = document.getElementById('of-prov').value ? 'none' : 'block';
+}
+
+function addOcrItemRow(it = {}) {
+  const wrap = document.getElementById('of-items-wrap');
+  const st = it.match_status || 'nuevo';
+  const badge = st === 'vinculado' ? '<span class="badge badge-green">Vinculado</span>'
+    : (st === 'sugerido' ? '<span class="badge badge-amber">Sugerido</span>' : '<span class="badge badge-blue">Nuevo (crear)</span>');
+  const opts = '<option value="">-- Crear producto nuevo --</option>' +
+    OCR_PRODS.map(p => `<option value="${p.id}" ${it.producto_id === p.id ? 'selected' : ''}>${ERP.escapeHtml(p.codigo)} - ${ERP.escapeHtml(p.nombre)}</option>`).join('');
+
+  const div = document.createElement('div');
+  div.className = 'of-item-row';
+  div.style.cssText = 'border:1px solid var(--border);padding:8px;border-radius:8px;display:flex;flex-direction:column;gap:6px';
+  div.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+      ${badge}
+      <select class="select select-sm of-pid" style="flex:1">${opts}</select>
+      <button type="button" class="btn btn-xs btn-ghost" style="color:var(--red)" onclick="this.closest('.of-item-row').remove();recalcOcrTot()">&times;</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1.6fr 0.6fr 0.6fr 0.9fr 0.6fr;gap:6px">
+      <input class="input input-sm of-desc" placeholder="Descripción" value="${ERP.escapeHtml(it.descripcion || it.producto_nombre || '')}">
+      <input type="number" step="any" min="0.001" class="input input-sm num of-qty" value="${ERP.escapeHtml(it.cantidad || '1')}" oninput="recalcOcrTot()" title="Cantidad">
+      <input type="number" step="any" min="0.001" class="input input-sm num of-fac" value="1" title="Factor presentación">
+      <input type="number" step="0.01" min="0" class="input input-sm num of-pu" value="${ERP.escapeHtml(it.precio_unit || '0')}" oninput="recalcOcrTot()" title="Costo unit. neto">
+      <select class="select select-sm of-iva" onchange="recalcOcrTot()"><option value="21" ${it.alicuota_iva=='21'?'selected':''}>21%</option><option value="10.5" ${it.alicuota_iva=='10.5'?'selected':''}>10.5%</option><option value="27" ${it.alicuota_iva=='27'?'selected':''}>27%</option><option value="0" ${it.alicuota_iva=='0'?'selected':''}>0%</option></select>
+    </div>`;
+  wrap.appendChild(div);
+}
+
+function recalcOcrTot() {
+  let tot = 0;
+  document.querySelectorAll('.of-item-row').forEach(r => {
+    const q = Number(r.querySelector('.of-qty').value || 0);
+    const pu = Number(r.querySelector('.of-pu').value || 0);
+    const iva = Number(r.querySelector('.of-iva').value || 0);
+    tot += q * pu * (1 + iva / 100);
+  });
+  tot += Number(document.getElementById('of-piibb').value || 0)
+       + Number(document.getElementById('of-piva').value || 0)
+       + Number(document.getElementById('of-rgan').value || 0);
+  document.getElementById('of-calc-tot').textContent = ERP.fmtArs(tot);
+}
+
+async function confirmScannedCompra(btn) {
+  if (!ERP.validateContainer('ocr-form-card')) return;
+  const provId = document.getElementById('of-prov').value;
+  const body = {
+    proveedor_id: provId ? Number(provId) : null,
+    nuevo_proveedor: provId ? null : {
+      razon_social: document.getElementById('of-np-rs').value,
+      cuit: document.getElementById('of-np-cuit').value,
+      condicion_iva: 'RI',
+    },
+    adjunto_id: Number(document.getElementById('ocr-adj-id').value || 0) || null,
+    tipo_cbte: document.getElementById('of-tipo').value,
+    nro_cbte: document.getElementById('of-nro').value,
+    fecha: document.getElementById('of-fecha').value,
+    moneda: 'ARS',
+    percepcion_iibb: document.getElementById('of-piibb').value,
+    percepcion_iva: document.getElementById('of-piva').value,
+    retencion_ganancias: document.getElementById('of-rgan').value,
+    items: [...document.querySelectorAll('.of-item-row')].map(r => {
+      const pid = r.querySelector('.of-pid').value;
+      return {
+        producto_id: pid ? Number(pid) : null,
+        crear_producto_nuevo: !pid,
+        descripcion: r.querySelector('.of-desc').value,
+        cantidad: r.querySelector('.of-qty').value,
+        factor_conversion: r.querySelector('.of-fac').value || '1',
+        costo_unitario: r.querySelector('.of-pu').value,
+        iva_alicuota: r.querySelector('.of-iva').value,
+      };
+    }),
+  };
+
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/compras', { method: 'POST', body });
+      ERP.toast(`Compra ${res.compra.nro_cbte} guardada y stock actualizado`, 'success', 4000);
+      setTimeout(() => { window.location.href = '/compras'; }, 900);
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', initOcrPage);
+</script>
+{% endblock %}

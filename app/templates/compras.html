@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="tabs">
+  <button type="button" class="tab-btn active" onclick="switchTab('compras', this)">Facturas de Compra</button>
+  <button type="button" class="tab-btn" onclick="switchTab('proveedores', this)">Proveedores &amp; Cta. Cte.</button>
+</div>
+
+<div id="tab-compras" class="card">
+  <div class="toolbar">
+    <div class="toolbar-group"><h3 class="card-title">Registro de Compras</h3></div>
+    <div class="toolbar-group">
+      <a href="/compras/escanear" class="btn btn-sm btn-success">Escanear Factura (Foto / PDF)</a>
+      <button type="button" class="btn btn-sm btn-primary" onclick="openCompraModal()">+ Cargar Compra Manual</button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>Fecha</th><th>Proveedor</th><th>Comprobante</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Percep/Ret</th><th class="num">Total</th><th class="num">Pendiente</th><th>Estado</th></tr></thead>
+      <tbody id="comp-tbody"><tr><td colspan="9" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div id="tab-proveedores" class="card" style="display:none">
+  <div class="toolbar">
+    <div class="toolbar-group"><h3 class="card-title">Proveedores</h3></div>
+    <div class="toolbar-group"><button type="button" class="btn btn-sm btn-primary" onclick="openProvModal()">+ Nuevo Proveedor</button></div>
+  </div>
+  <div class="table-wrap">
+    <table class="tbl">
+      <thead><tr><th>Razón Social</th><th>CUIT</th><th>Cond. IVA</th><th>Teléfono</th><th class="num">Saldo Cta. Cte.</th><th>Acciones</th></tr></thead>
+      <tbody id="prov-tbody"><tr><td colspan="6" class="empty-state">Cargando...</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- MODAL NUEVO PROVEEDOR -->
+<div id="modal-prov" class="modal-backdrop">
+  <div class="modal-box">
+    <div class="modal-header"><h3 class="modal-title">Proveedor</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-prov')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <input type="hidden" id="pr-id">
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Razón Social *</label><input id="pr-rs" class="input" data-required="1" maxlength="160"></div>
+        <div class="form-group"><label class="form-label">CUIT</label><input id="pr-cuit" class="input mono" inputmode="numeric" data-mask="cuit" placeholder="30-12345678-9"></div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group"><label class="form-label">Cond. IVA</label><select id="pr-iva" class="select"><option value="RI">RI</option><option value="MT">MT</option><option value="EX">EX</option></select></div>
+        <div class="form-group"><label class="form-label">Teléfono</label><input id="pr-tel" class="input" inputmode="tel" data-mask="phone"></div>
+        <div class="form-group"><label class="form-label">Plazo (días)</label><input id="pr-plazo" type="number" inputmode="numeric" min="0" max="365" data-mask="int" class="input num" value="30"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Email</label><input id="pr-email" type="email" class="input" maxlength="120"></div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-prov')">Cancelar</button><button type="button" class="btn btn-primary" onclick="saveProv(this)">Guardar</button></div>
+  </div>
+</div>
+
+<!-- MODAL CARGAR COMPRA -->
+<div id="modal-compra" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header"><h3 class="modal-title">Registrar Factura / Remito de Compra</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-compra')">&times;</button></div>
+    <div class="modal-body">
+      <div class="grid-2" style="gap:10px">
+        <div class="form-group"><label class="form-label">Proveedor *</label><select id="co-prov" class="select"></select></div>
+        <div class="form-group"><label class="form-label">Tipo / Nro Cbte (ARS) *</label><div style="display:flex;gap:4px"><select id="co-tipo" class="select" style="width:78px"><option value="FA">FA</option><option value="FB">FB</option><option value="FC">FC</option><option value="REM">REM</option></select><input id="co-nro" class="input mono" placeholder="0001-00001234"></div></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px">
+        <strong style="font-size:13px">Ítems (actualiza stock y costo automáticamente)</strong>
+        <button type="button" class="btn btn-xs btn-primary" onclick="addCompraRow()">+ Agregar Ítem</button>
+      </div>
+      <div id="co-items" style="display:flex;flex-direction:column;gap:6px"></div>
+      <div class="grid-3" style="gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+        <div class="form-group"><label class="form-label">Percepción IIBB ($)</label><input id="co-piibb" type="number" step="0.01" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Percepción IVA ($)</label><input id="co-piva" type="number" step="0.01" class="input num" value="0"></div>
+        <div class="form-group"><label class="form-label">Retención Ganancias ($)</label><input id="co-rgan" type="number" step="0.01" class="input num" value="0"></div>
+      </div>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-compra')">Cancelar</button><button type="button" class="btn btn-success" onclick="submitCompra()">Confirmar Compra</button></div>
+  </div>
+</div>
+
+<!-- MODAL ORDEN DE PAGO / CTA CTE PROVEEDOR -->
+<div id="modal-op" class="modal-backdrop">
+  <div class="modal-box modal-lg">
+    <div class="modal-header"><h3 class="modal-title" id="op-title">Cuenta Corriente &amp; Orden de Pago</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-op')">&times;</button></div>
+    <div class="modal-body" id="op-body">Cargando...</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let PROVS = [], PRODS = [], CHEQUES_CARTERA = [];
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('tab-compras').style.display = name === 'compras' ? 'block' : 'none';
+  document.getElementById('tab-proveedores').style.display = name === 'proveedores' ? 'block' : 'none';
+}
+
+async function loadAllCompras() {
+  const [pRes, cRes, prRes] = await Promise.all([
+    ERP.api('/api/proveedores'),
+    ERP.api('/api/compras'),
+    ERP.api('/api/productos?page_size=250'),
+  ]);
+  PROVS = pRes.items;
+  PRODS = prRes.items;
+
+  document.getElementById('prov-tbody').innerHTML = PROVS.map(p => `<tr>
+    <td><strong>${ERP.escapeHtml(p.razon_social)}</strong></td>
+    <td class="mono">${ERP.escapeHtml(p.cuit || '-')}</td>
+    <td>${ERP.escapeHtml(p.condicion_iva)}</td>
+    <td>${ERP.escapeHtml(p.telefono || '-')}</td>
+    <td class="num"><strong>${ERP.fmtArs(p.saldo_cc)}</strong></td>
+    <td><button class="btn btn-xs btn-primary" onclick="openProvCC(${p.id})">Cta. Cte. / Pagar OP</button></td>
+  </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Cargá tu primer proveedor para registrar compras.</td></tr>';
+
+  document.getElementById('comp-tbody').innerHTML = cRes.items.map(c => {
+    const perc = Number(c.percepcion_iibb) + Number(c.percepcion_iva) + Number(c.retencion_ganancias);
+    return `<tr>
+      <td>${ERP.escapeHtml(c.fecha)}</td>
+      <td><strong>${ERP.escapeHtml(c.proveedor_nombre)}</strong></td>
+      <td class="mono">${ERP.escapeHtml(c.tipo_cbte)} ${ERP.escapeHtml(c.nro_cbte)}</td>
+      <td class="num">${ERP.fmtArs(c.neto)}</td>
+      <td class="num">${ERP.fmtArs(c.iva)}</td>
+      <td class="num">${ERP.fmtArs(perc)}</td>
+      <td class="num"><strong>${ERP.fmtArs(c.total)}</strong></td>
+      <td class="num" style="color:${Number(c.saldo_pendiente) > 0 ? 'var(--red)' : 'var(--emerald)'}">${ERP.fmtArs(c.saldo_pendiente)}</td>
+      <td>${ERP.estadoBadge(c.estado)}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="9" class="empty-state">Aún no hay compras registradas.</td></tr>';
+}
+
+function openProvModal() { ERP.openModal('modal-prov'); }
+async function saveProv(btn) {
+  if (!ERP.validateContainer('modal-prov')) return;
+  await ERP.withLoading(btn, async () => {
+    try {
+      await ERP.api('/api/proveedores', { method: 'POST', body: {
+        razon_social: document.getElementById('pr-rs').value,
+        cuit: document.getElementById('pr-cuit').value,
+        condicion_iva: document.getElementById('pr-iva').value,
+        telefono: document.getElementById('pr-tel').value,
+        dias_plazo: Number(document.getElementById('pr-plazo').value || 30),
+        email: document.getElementById('pr-email').value,
+      }});
+      ERP.closeModal('modal-prov');
+      ERP.toast('Proveedor creado', 'success');
+      loadAllCompras();
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+function openCompraModal() {
+  if (!PROVS.length) { ERP.toast('Primero creá un proveedor', 'warning'); openProvModal(); return; }
+  document.getElementById('co-prov').innerHTML = PROVS.map(p => `<option value="${p.id}">${ERP.escapeHtml(p.razon_social)}</option>`).join('');
+  document.getElementById('co-nro').value = '';
+  document.getElementById('co-items').innerHTML = '';
+  addCompraRow();
+  ERP.openModal('modal-compra');
+}
+
+function addCompraRow() {
+  const wrap = document.getElementById('co-items');
+  const div = document.createElement('div');
+  div.className = 'co-row';
+  div.style.cssText = 'display:grid;grid-template-columns:2fr 0.7fr 0.7fr 1fr 0.7fr auto;gap:6px;align-items:center';
+  const opts = '<option value="">-- Ítem manual --</option>' + PRODS.map(p => `<option value="${p.id}" data-cost="${p.costo_neto}">${ERP.escapeHtml(p.codigo)} - ${ERP.escapeHtml(p.nombre)}</option>`).join('');
+  div.innerHTML = `
+    <select class="select select-sm co-prod">${opts}</select>
+    <input type="number" step="any" class="input input-sm num co-qty" value="1" placeholder="Cant">
+    <input type="number" step="any" class="input input-sm num co-fac" value="1" title="Factor conversión presentación" placeholder="Fac">
+    <input type="number" step="0.01" class="input input-sm num co-cost" value="0" placeholder="Costo Unit">
+    <select class="select select-sm co-iva"><option value="21">21%</option><option value="10.5">10.5%</option><option value="0">0%</option></select>
+    <button type="button" class="btn btn-xs btn-ghost" style="color:var(--red)" onclick="this.parentElement.remove()">&times;</button>`;
+  wrap.appendChild(div);
+}
+
+async function submitCompra() {
+  const items = [...document.querySelectorAll('#co-items .co-row')].map(r => {
+    const pid = r.querySelector('.co-prod').value;
+    return {
+      producto_id: pid ? Number(pid) : null,
+      descripcion: pid ? '' : 'Mercadería / Insumo',
+      cantidad: r.querySelector('.co-qty').value,
+      factor_conversion: r.querySelector('.co-fac').value || '1',
+      costo_unitario: r.querySelector('.co-cost').value,
+      iva_alicuota: r.querySelector('.co-iva').value,
+    };
+  }).filter(x => Number(x.cantidad) > 0);
+
+  try {
+    await ERP.api('/api/compras', { method: 'POST', body: {
+      proveedor_id: Number(document.getElementById('co-prov').value),
+      tipo_cbte: document.getElementById('co-tipo').value,
+      nro_cbte: document.getElementById('co-nro').value,
+      moneda: 'ARS',
+      percepcion_iibb: document.getElementById('co-piibb').value,
+      percepcion_iva: document.getElementById('co-piva').value,
+      retencion_ganancias: document.getElementById('co-rgan').value,
+      items,
+    }});
+    ERP.closeModal('modal-compra');
+    ERP.toast('Compra registrada y stock actualizado', 'success');
+    loadAllCompras();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function openProvCC(provId) {
+  ERP.openModal('modal-op');
+  const [d, chRes] = await Promise.all([
+    ERP.api(`/api/proveedores/${provId}/cta-cte`),
+    ERP.api('/api/tesoreria/cheques?estado=en_cartera'),
+  ]);
+  CHEQUES_CARTERA = chRes.items || [];
+  const p = d.proveedor;
+  document.getElementById('op-title').textContent = `Proveedor: ${p.razon_social} | Saldo: ${ERP.fmtArs(p.saldo_cc)}`;
+  const chOpts = CHEQUES_CARTERA.map(c => `<option value="${c.id}" data-imp="${c.importe}">${ERP.escapeHtml(c.banco)} #${ERP.escapeHtml(c.numero)} (${ERP.fmtArs(c.importe)} - Vto ${c.fecha_cobro})</option>`).join('');
+
+  document.getElementById('op-body').innerHTML = `
+    <div class="card" style="background:var(--surface-2);margin-bottom:14px">
+      <h4 style="margin:0 0 10px">Emitir Orden de Pago</h4>
+      <div class="grid-3" style="gap:8px">
+        <div class="form-group"><label class="form-label">Medio</label>
+          <select id="op-medio" class="select select-sm" onchange="onOpMedioChange()">
+            <option value="transferencia">Transferencia Bancaria</option>
+            <option value="efectivo">Efectivo Caja</option>
+            <option value="mp">Mercado Pago</option>
+            <option value="cheque_endosado">Endosar Cheque en Cartera</option>
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Importe ($)</label><input id="op-monto" type="number" step="0.01" class="input input-sm num" value="${Number(p.saldo_cc) > 0 ? p.saldo_cc : ''}"></div>
+        <div class="form-group"><label class="form-label">Observación</label><input id="op-obs" class="input input-sm" placeholder="Pago factura..."></div>
+      </div>
+      <div id="op-ch-wrap" style="display:none;margin-top:8px">
+        <label class="form-label">Seleccionar Cheque en Cartera a Endosar</label>
+        <select id="op-cheque-id" class="select select-sm" onchange="syncChequeMonto()">${chOpts || '<option value="">Sin cheques en cartera</option>'}</select>
+      </div>
+      <div style="margin-top:10px;text-align:right">
+        <button class="btn btn-sm btn-success" onclick="submitOP(${p.id})">Emitir Orden de Pago</button>
+      </div>
+    </div>
+
+    <h4 style="margin:0 0 6px">Órdenes de Pago Emitidas</h4>
+    <div class="table-wrap" style="max-height:200px;overflow-y:auto"><table class="tbl"><thead><tr><th>Nro OP</th><th>Fecha</th><th class="num">Total</th><th>PDF</th></tr></thead><tbody>
+      ${d.ordenes_pago.map(o => `<tr><td class="mono">${ERP.escapeHtml(o.nro_op)}</td><td>${ERP.escapeHtml(o.fecha.slice(0,10))}</td><td class="num">${ERP.fmtArs(o.total)}</td><td><button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ordenes-pago/${o.id}/pdf','Orden de Pago ${ERP.escapeHtml(o.nro_op)}')">PDF</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">Sin órdenes de pago</td></tr>'}
+    </tbody></table></div>`;
+}
+
+function onOpMedioChange() {
+  const m = document.getElementById('op-medio').value;
+  document.getElementById('op-ch-wrap').style.display = m === 'cheque_endosado' ? 'block' : 'none';
+  if (m === 'cheque_endosado') syncChequeMonto();
+}
+function syncChequeMonto() {
+  const sel = document.getElementById('op-cheque-id');
+  const opt = sel && sel.selectedOptions[0];
+  if (opt && opt.dataset.imp) document.getElementById('op-monto').value = opt.dataset.imp;
+}
+
+async function submitOP(provId) {
+  const medio = document.getElementById('op-medio').value;
+  const body = {
+    proveedor_id: provId,
+    observacion: document.getElementById('op-obs').value,
+    medios: [{
+      medio,
+      monto: document.getElementById('op-monto').value,
+      cheque_id: medio === 'cheque_endosado' ? Number(document.getElementById('op-cheque-id').value) : null,
+    }],
+  };
+  try {
+    const res = await ERP.api('/api/ordenes-pago', { method: 'POST', body });
+    ERP.toast(`Orden de Pago ${res.orden_pago.nro_op} emitida`, 'success');
+    ERP.previewPdf(`/api/ordenes-pago/${res.orden_pago.id}/pdf`, `Orden de Pago ${res.orden_pago.nro_op}`);
+    openProvCC(provId);
+    loadAllCompras();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+document.addEventListener('DOMContentLoaded', loadAllCompras);
+</script>
+{% endblock %}

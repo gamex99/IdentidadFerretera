@@ -1,0 +1,350 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="tabs">
+  <button type="button" class="tab-btn active" onclick="switchAdmTab('config', this)">Configuración &amp; Módulos</button>
+  <button type="button" class="tab-btn" onclick="switchAdmTab('users', this)">Usuarios &amp; Roles (RBAC)</button>
+  <button type="button" class="tab-btn" onclick="switchAdmTab('audit', this)">Auditoría, Sesiones &amp; ARCA Log</button>
+  <button type="button" class="tab-btn" onclick="switchAdmTab('backup', this)">Backup &amp; Restauración</button>
+</div>
+
+<!-- CONFIG -->
+<div id="adm-config" class="card">
+  <div class="grid-2" style="gap:18px">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <h3 class="card-title">Datos Fiscales &amp; Branding</h3>
+      <div class="form-group"><label class="form-label">Nombre de Fantasía (Branding)</label><input id="cfg-fantasia" class="input"></div>
+      <div class="form-group"><label class="form-label">Razón Social</label><input id="cfg-rs" class="input"></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">CUIT</label><input id="cfg-cuit" class="input mono" inputmode="numeric" data-mask="cuit" placeholder="30-12345678-9"></div>
+        <div class="form-group"><label class="form-label">Ingresos Brutos</label><input id="cfg-iibb" class="input mono" maxlength="40"></div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group"><label class="form-label">Cond. IVA Emisor</label><select id="cfg-iva" class="select"><option value="RI">RI</option><option value="MT">Monotributo</option><option value="EX">Exento</option></select></div>
+        <div class="form-group"><label class="form-label">Punto de Venta</label><input id="cfg-pv" type="number" class="input num"></div>
+        <div class="form-group"><label class="form-label">Inicio Act.</label><input id="cfg-ini" class="input"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Domicilio Comercial</label><input id="cfg-dom" class="input"></div>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Teléfono</label><input id="cfg-tel" class="input" inputmode="tel" data-mask="phone"></div>
+        <div class="form-group"><label class="form-label">Email</label><input id="cfg-email" type="email" class="input" maxlength="120"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Pie de Comprobante</label><input id="cfg-pie" class="input"></div>
+      <div class="form-group">
+        <label class="form-label">Logo del Comercio (PNG/JPG/WEBP)</label>
+        <div style="display:flex;gap:8px"><input type="file" id="cfg-logo-file" accept=".png,.jpg,.jpeg,.webp" class="input"><button type="button" class="btn btn-sm" onclick="uploadLogo()">Subir Logo</button></div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <h3 class="card-title">Parámetros Comerciales &amp; Switches de Módulos</h3>
+      <div class="grid-2">
+        <div class="form-group"><label class="form-label">Moneda Operativa</label><input class="input" value="ARS ($ Peso Argentino)" readonly></div>
+        <div class="form-group"><label class="form-label">Interés Mora Mensual (%)</label><input id="cfg-mora" type="number" step="0.1" class="input num"></div>
+      </div>
+      <div class="card" style="background:var(--surface-2);padding:12px">
+        <strong style="font-size:12.5px">Recargos por Medio de Pago (%)</strong>
+        <div class="grid-3" style="gap:8px;margin-top:8px">
+          <div class="form-group"><label class="form-label">Crédito %</label><input id="rec-credito" type="number" step="0.5" class="input input-sm num"></div>
+          <div class="form-group"><label class="form-label">Mercado Pago %</label><input id="rec-mp" type="number" step="0.5" class="input input-sm num"></div>
+          <div class="form-group"><label class="form-label">Débito %</label><input id="rec-debito" type="number" step="0.5" class="input input-sm num"></div>
+        </div>
+      </div>
+
+      <div class="card" style="background:var(--surface-2);padding:12px;display:flex;flex-direction:column;gap:10px">
+        <strong style="font-size:12.5px">Módulos y Facturación Electrónica (ARCA)</strong>
+        <div class="form-group"><label class="form-label">Modo ARCA (PROD=False protegido)</label>
+          <select id="cfg-arca" class="select">
+            <option value="interno">Modo Interno (sin conexión externa)</option>
+            <option value="mock">Modo Mock (simula CAE + valida RG 5616 y Ley 27.743)</option>
+          </select>
+        </div>
+        <div class="grid-2">
+          <div class="form-group"><label class="form-label">Expiración Inactividad (min, 0=off)</label><input id="cfg-idle" type="number" min="0" max="1440" data-mask="int" class="input input-sm num"></div>
+          <div class="form-group"><label class="form-label">Motor OCR Facturas Compra</label>
+            <select id="cfg-ocr" class="select select-sm">
+              <option value="local">Local (Tesseract + pypdf, Gratis)</option>
+              <option value="openrouter">OpenRouter Vision (requiere OCR_API_KEY)</option>
+              <option value="openai">OpenAI Vision (requiere OCR_API_KEY)</option>
+              <option value="gemini">Gemini Vision (requiere OCR_API_KEY)</option>
+            </select>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cfg-dup"> <span>Emitir PDF A4 con <strong>ORIGINAL + DUPLICADO</strong></span></label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cfg-contab"> <span><strong>Contabilidad Activa</strong> (genera asientos automáticos Debe==Haber)</span></label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cfg-tg"> <span><strong>Alertas Telegram Activas</strong> (cheques y stock crítico)</span></label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cfg-neg"> <span>Permitir venta con stock negativo</span></label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="cfg-caj-serv"> <span>Permitir a <strong>Cajero</strong> editar precio en Servicios / Ítems manuales</span></label>
+        <div><button type="button" class="btn btn-xs" onclick="testTelegram()">Probar Alerta Telegram</button></div>
+      </div>
+
+      <button type="button" class="btn btn-primary" onclick="saveConfig(this)">Guardar Configuración</button>
+    </div>
+  </div>
+</div>
+
+<!-- USUARIOS -->
+<div id="adm-users" class="card" style="display:none">
+  <div class="toolbar">
+    <h3 class="card-title">Usuarios del Sistema</h3>
+    <button type="button" class="btn btn-sm btn-primary" onclick="openUserModal()">+ Nuevo Usuario</button>
+  </div>
+  <div class="table-wrap"><table class="tbl"><thead><tr><th>Usuario</th><th>Nombre</th><th>Email</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="usr-tbody"></tbody></table></div>
+</div>
+
+<!-- AUDITORIA -->
+<div id="adm-audit" class="card" style="display:none">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <select id="au-mod" class="select select-sm" onchange="loadAudit()">
+        <option value="">Todos los módulos</option>
+        <option value="ventas">Ventas</option><option value="productos">Productos</option><option value="clientes">Clientes</option>
+        <option value="compras">Compras</option><option value="tesoreria">Tesorería</option><option value="caja">Caja</option><option value="admin">Admin</option>
+      </select>
+      <input id="au-usr" class="input input-sm" placeholder="Filtrar usuario..." style="width:160px">
+      <button type="button" class="btn btn-sm" onclick="loadAudit()">Filtrar</button>
+    </div>
+  </div>
+  <div class="table-wrap" style="max-height:360px;overflow-y:auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Usuario</th><th>Módulo</th><th>Acción</th><th>Entidad</th><th>IP</th><th>Detalle</th></tr></thead><tbody id="au-tbody"></tbody></table></div>
+  <h4 style="margin:16px 0 8px">Log ARCA (RG 5616 / Ley 27.743)</h4>
+  <div class="table-wrap" style="max-height:220px;overflow-y:auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Modo</th><th>Cbte Tipo</th><th>Nro</th><th>Resultado</th><th>CAE</th><th>Obs</th></tr></thead><tbody id="arca-tbody"></tbody></table></div>
+</div>
+
+<!-- BACKUP -->
+<div id="adm-backup" class="card" style="display:none">
+  <div class="grid-2">
+    <div class="card">
+      <h3 class="card-title">Backup Manual Descargable (SQLite WAL Safe)</h3>
+      <p style="font-size:13px;color:var(--text-subtle)">Genera una copia consistente usando la API oficial <code>sqlite3.backup</code> sin bloquear el mostrador.</p>
+      <a class="btn btn-primary" href="/api/admin/backup">Descargar Backup (.db)</a>
+    </div>
+    <div class="card">
+      <h3 class="card-title">Restauración Segura de Backup</h3>
+      <p style="font-size:13px;color:var(--text-subtle)">Valida integridad (<code>PRAGMA integrity_check</code>) y guarda un respaldo automático previo antes de restaurar.</p>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="file" id="rst-file" accept=".db,.sqlite,.sqlite3" class="input">
+        <button type="button" class="btn btn-danger" onclick="restoreBackup()">Restaurar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL USUARIO -->
+<div id="modal-usr" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header"><h3 class="modal-title" id="mu-title">Nuevo Usuario</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-usr')">&times;</button></div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+      <input type="hidden" id="mu-id">
+      <div class="form-group"><label class="form-label">Usuario *</label><input id="mu-u" class="input"></div>
+      <div class="form-group"><label class="form-label">Nombre Completo *</label><input id="mu-n" class="input"></div>
+      <div class="form-group"><label class="form-label">Email</label><input id="mu-e" class="input"></div>
+      <div class="form-group"><label class="form-label">Rol RBAC</label>
+        <select id="mu-r" class="select"><option value="cajero">Cajero (Mostrador, Cobranzas, Caja)</option><option value="encargado">Encargado (Stock, Precios, Compras, Tesorería, Reportes, NC)</option><option value="admin">Administrador (Total)</option></select>
+      </div>
+      <div class="form-group"><label class="form-label">Contraseña (mín. 6 car.)</label><input id="mu-p" type="password" class="input" placeholder="Dejar vacío para no cambiar"></div>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="mu-act" checked> Usuario Activo</label>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn" onclick="ERP.closeModal('modal-usr')">Cancelar</button><button type="button" class="btn btn-primary" onclick="saveUser()">Guardar</button></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function switchAdmTab(t, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  ['config','users','audit','backup'].forEach(x => document.getElementById(`adm-${x}`).style.display = x === t ? 'block' : 'none');
+  if (t === 'users') loadUsers();
+  if (t === 'audit') loadAudit();
+}
+
+async function loadConfig() {
+  const res = await ERP.api('/api/admin/config');
+  const c = res.config;
+  document.getElementById('cfg-fantasia').value = c.nombre_fantasia || '';
+  document.getElementById('cfg-rs').value = c.razon_social || '';
+  document.getElementById('cfg-cuit').value = c.cuit || '';
+  document.getElementById('cfg-iibb').value = c.ingresos_brutos || '';
+  document.getElementById('cfg-iva').value = c.condicion_iva_emisor || 'RI';
+  document.getElementById('cfg-pv').value = c.pto_vta || '1';
+  document.getElementById('cfg-ini').value = c.inicio_actividades || '';
+  document.getElementById('cfg-dom').value = c.domicilio_comercial || '';
+  document.getElementById('cfg-tel').value = c.telefono || '';
+  document.getElementById('cfg-email').value = c.email || '';
+  document.getElementById('cfg-pie').value = c.pie_comprobante || '';
+  document.getElementById('cfg-mora').value = c.interes_mora_mensual || '6';
+  document.getElementById('cfg-arca').value = c.arca_modo || 'interno';
+  document.getElementById('cfg-idle').value = c.session_idle_minutes || '60';
+  document.getElementById('cfg-ocr').value = c.ocr_provider || 'local';
+  document.getElementById('cfg-dup').checked = c.pdf_duplicado === '1';
+  document.getElementById('cfg-contab').checked = c.contabilidad_activa === '1';
+  document.getElementById('cfg-tg').checked = c.telegram_alerts === '1';
+  document.getElementById('cfg-neg').checked = c.stock_negativo_permitido === '1';
+  document.getElementById('cfg-caj-serv').checked = (c.cajero_edita_precio_servicio ?? '1') === '1';
+  try {
+    const rec = JSON.parse(c.recargos_medios_pago || '{}');
+    document.getElementById('rec-credito').value = rec.credito ?? 10;
+    document.getElementById('rec-mp').value = rec.mp ?? 3.5;
+    document.getElementById('rec-debito').value = rec.debito ?? 0;
+  } catch (_) {}
+}
+
+async function saveConfig(btn) {
+  if (!ERP.validateContainer('adm-config')) return;
+  await ERP.withLoading(btn, async () => {
+  try {
+    await ERP.api('/api/admin/config', { method: 'PUT', body: {
+      nombre_fantasia: document.getElementById('cfg-fantasia').value,
+      razon_social: document.getElementById('cfg-rs').value,
+      cuit: document.getElementById('cfg-cuit').value,
+      ingresos_brutos: document.getElementById('cfg-iibb').value,
+      condicion_iva_emisor: document.getElementById('cfg-iva').value,
+      pto_vta: document.getElementById('cfg-pv').value,
+      inicio_actividades: document.getElementById('cfg-ini').value,
+      domicilio_comercial: document.getElementById('cfg-dom').value,
+      telefono: document.getElementById('cfg-tel').value,
+      email: document.getElementById('cfg-email').value,
+      pie_comprobante: document.getElementById('cfg-pie').value,
+      interes_mora_mensual: document.getElementById('cfg-mora').value,
+      arca_modo: document.getElementById('cfg-arca').value,
+      session_idle_minutes: document.getElementById('cfg-idle').value,
+      ocr_provider: document.getElementById('cfg-ocr').value,
+      pdf_duplicado: document.getElementById('cfg-dup').checked ? '1' : '0',
+      contabilidad_activa: document.getElementById('cfg-contab').checked ? '1' : '0',
+      telegram_alerts: document.getElementById('cfg-tg').checked ? '1' : '0',
+      stock_negativo_permitido: document.getElementById('cfg-neg').checked ? '1' : '0',
+      cajero_edita_precio_servicio: document.getElementById('cfg-caj-serv').checked ? '1' : '0',
+      recargos_medios_pago: {
+        efectivo: 0, transferencia: 0, cheque: 0, cta_cte: 0,
+        debito: Number(document.getElementById('rec-debito').value || 0),
+        mp: Number(document.getElementById('rec-mp').value || 0),
+        credito: Number(document.getElementById('rec-credito').value || 0),
+      },
+    }});
+    ERP.toast('Configuración guardada', 'success');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+  });
+}
+
+async function uploadLogo() {
+  const f = document.getElementById('cfg-logo-file').files[0];
+  if (!f) { ERP.toast('Elegí una imagen', 'warning'); return; }
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    await ERP.api('/api/admin/logo', { method: 'POST', body: fd });
+    ERP.toast('Logo actualizado', 'success');
+    setTimeout(() => location.reload(), 600);
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function testTelegram() {
+  try {
+    await ERP.api('/api/admin/telegram-test', { method: 'POST' });
+    ERP.toast('Alerta Telegram enviada correctamente', 'success');
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+let USERS = [];
+async function loadUsers() {
+  const res = await ERP.api('/api/admin/usuarios');
+  USERS = res.items;
+  document.getElementById('usr-tbody').innerHTML = USERS.map(u => `<tr>
+    <td class="mono"><strong>${ERP.escapeHtml(u.username)}</strong></td>
+    <td>${ERP.escapeHtml(u.nombre)}</td>
+    <td>${ERP.escapeHtml(u.email || '-')}</td>
+    <td><span class="badge badge-blue">${ERP.escapeHtml(u.rol.toUpperCase())}</span></td>
+    <td>${u.activo ? '<span class="badge badge-green">Activo</span>' : '<span class="badge badge-red">Inactivo</span>'}</td>
+    <td><button class="btn btn-xs" onclick="openUserModal(${u.id})">Editar</button></td>
+  </tr>`).join('');
+}
+
+function openUserModal(id = null) {
+  document.getElementById('mu-id').value = id || '';
+  document.getElementById('mu-title').textContent = id ? 'Editar Usuario' : 'Nuevo Usuario';
+  const uIn = document.getElementById('mu-u');
+  if (id) {
+    const u = USERS.find(x => x.id === id);
+    uIn.value = u.username; uIn.disabled = true;
+    document.getElementById('mu-n').value = u.nombre;
+    document.getElementById('mu-e').value = u.email || '';
+    document.getElementById('mu-r').value = u.rol;
+    document.getElementById('mu-p').value = '';
+    document.getElementById('mu-act').checked = Boolean(u.activo);
+  } else {
+    uIn.value = ''; uIn.disabled = false;
+    document.getElementById('mu-n').value = '';
+    document.getElementById('mu-e').value = '';
+    document.getElementById('mu-r').value = 'cajero';
+    document.getElementById('mu-p').value = '';
+    document.getElementById('mu-act').checked = true;
+  }
+  ERP.openModal('modal-usr');
+}
+
+async function saveUser() {
+  const id = document.getElementById('mu-id').value;
+  try {
+    if (id) {
+      await ERP.api(`/api/admin/usuarios/${id}`, { method: 'PUT', body: {
+        nombre: document.getElementById('mu-n').value,
+        email: document.getElementById('mu-e').value,
+        rol: document.getElementById('mu-r').value,
+        activo: document.getElementById('mu-act').checked ? 1 : 0,
+        password: document.getElementById('mu-p').value || null,
+      }});
+    } else {
+      await ERP.api('/api/admin/usuarios', { method: 'POST', body: {
+        username: document.getElementById('mu-u').value,
+        nombre: document.getElementById('mu-n').value,
+        email: document.getElementById('mu-e').value,
+        rol: document.getElementById('mu-r').value,
+        password: document.getElementById('mu-p').value,
+        activo: document.getElementById('mu-act').checked ? 1 : 0,
+      }});
+    }
+    ERP.closeModal('modal-usr');
+    ERP.toast('Usuario guardado', 'success');
+    loadUsers();
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+async function loadAudit() {
+  const mod = document.getElementById('au-mod').value;
+  const usr = document.getElementById('au-usr').value.trim();
+  const d = await ERP.api(`/api/admin/auditoria?modulo=${encodeURIComponent(mod)}&usuario=${encodeURIComponent(usr)}`);
+  document.getElementById('au-tbody').innerHTML = d.auditoria.map(a => `<tr>
+    <td class="mono">${ERP.escapeHtml(a.created_at)}</td>
+    <td><strong>${ERP.escapeHtml(a.username)}</strong></td>
+    <td><span class="badge badge-slate">${ERP.escapeHtml(a.modulo)}</span></td>
+    <td>${ERP.escapeHtml(a.accion)}</td>
+    <td class="mono">${ERP.escapeHtml(a.entidad)} #${ERP.escapeHtml(a.entidad_id)}</td>
+    <td class="mono">${ERP.escapeHtml(a.ip)}</td>
+    <td style="font-size:11.5px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${ERP.escapeHtml(a.despues_json)}">${ERP.escapeHtml(a.despues_json)}</td>
+  </tr>`).join('') || '<tr><td colspan="7" class="empty-state">Sin registros</td></tr>';
+
+  document.getElementById('arca-tbody').innerHTML = d.arca_log.map(r => `<tr>
+    <td class="mono">${ERP.escapeHtml(r.created_at)}</td>
+    <td><span class="badge badge-blue">${ERP.escapeHtml(r.modo)}</span></td>
+    <td class="mono">${r.tipo_cbte_arca}</td>
+    <td class="mono">${r.pto_vta}-${r.nro_cbte}</td>
+    <td>${ERP.escapeHtml(r.resultado)}</td>
+    <td class="mono">${ERP.escapeHtml(r.cae || '-')}</td>
+    <td style="font-size:12px">${ERP.escapeHtml(r.observaciones)}</td>
+  </tr>`).join('') || '<tr><td colspan="7" class="empty-state">Sin operaciones ARCA</td></tr>';
+}
+
+async function restoreBackup() {
+  const f = document.getElementById('rst-file').files[0];
+  if (!f) { ERP.toast('Seleccioná un archivo .db primero', 'warning'); return; }
+  const ok = await ERP.confirmDialog({ title: 'Restaurar Base de Datos', message: 'Se reemplazará la base activa (se creará una copia de seguridad previa). ¿Continuar?', confirmText: 'Restaurar', danger: true });
+  if (!ok) return;
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    const res = await ERP.api('/api/admin/restore', { method: 'POST', body: fd });
+    ERP.toast(`Restauración completada. Copia previa: ${res.safety_backup}`, 'success', 5000);
+  } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+document.addEventListener('DOMContentLoaded', loadConfig);
+</script>
+{% endblock %}
