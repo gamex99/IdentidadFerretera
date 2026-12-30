@@ -15,8 +15,12 @@ Sistema web de gestión comercial y punto de venta diseñado para ferreterías, 
 ## Características principales
 
 ### Mostrador y Ventas (PC + Celular PWA)
-- **Mostrador de escritorio (`/pos`):** pantalla completa `100dvh` sin scroll vertical, lectura continua de código de barras, atajos reales de teclado (`F4`–`F12`, `Shift+F2`, `Shift+F5`, `Shift+F11`), grilla editable inline, cobro único o mixto, vuelto automático, recargos por medio de pago, reservas/recuperación de tickets y **cambio rápido de cajero sin perder el carrito**.
-- **Mostrador móvil PWA (`/pos-movil`):** interfaz táctil para operar con una mano desde el celular, instalable en pantalla de inicio (`manifest.json`), escáner de código de barras con cámara (`BarcodeDetector` bajo HTTPS), venta por cantidad decimal o por importe en `$` y envío directo del comprobante por **WhatsApp (`wa.me`)**.
+- **Mostrador de escritorio (`/pos`):** pantalla completa `100dvh` sin scroll vertical, botonera lateral compacta de 2 columnas (sin recortes en `1280×720` y `1366×768`), atajos reales de teclado (`F2`, `F4`–`F12`, `Shift+F2`, `Shift+F5`, `Shift+F11`), grilla densa editable inline, cobro único o mixto, vuelto automático, recargos por medio de pago, botón rápido de `Presupuesto`, reservas/recuperación de tickets y **cambio rápido de cajero sin perder el carrito**.
+- **Buscadores ultrarrápidos en memoria (0 ms por tecla):** al abrir `/pos` o `/pos-movil` se precarga el catálogo y la cartera de clientes vía `GET /api/pos/cache` con normalización sin tildes en memoria y refresco silencioso tras cada venta o alta rápida:
+  - **Cliente:** arranca en *Consumidor Final*, limpia el campo al hacer clic/foco abriendo la lista completa, filtra en 0 ms y restaura el cliente anterior si cancelás con `Esc` o clic afuera.
+  - **Productos:** despliega al hacer clic/foco (límite 60 ítems en DOM + contador), filtra multi-palabra sin tildes (código, barras, nombre, marca, categoría) y suma directo al carrito con `↑`/`↓` + `Enter`, clic o lector de código de barras exacto.
+- **Apertura y Cierre diario obligatorio de Caja:** bloqueo estricto en backend (`HTTP 409`) para ventas, cobranzas y movimientos cuando la caja está cerrada o quedó un turno abierto de un día anterior (`CAJA_DIA_ANTERIOR`, exigiendo **Cierre Z** en zona horaria `America/Argentina/Buenos_Aires`). Permite consultar precios (`F2`) y emitir Presupuestos sin caja abierta.
+- **Mostrador móvil PWA (`/pos-movil`):** interfaz táctil para operar con una mano desde el celular con la misma búsqueda instantánea en memoria (0 ms), instalable en pantalla de inicio (`manifest.json`), escáner de código de barras con cámara (`BarcodeDetector` bajo HTTPS), venta por cantidad decimal o por importe en `$` y envío directo del comprobante por **WhatsApp (`wa.me`)**.
 - **Productos, Servicios e Ítems Manuales:**
   - Soporte nativo para **servicios de catálogo** (flete, corte a medida, mano de obra) que no mueven ni validan stock.
   - Botón **`+ Servicio / Manual [F4]`** para agregar conceptos al vuelo sin crearlos en catálogo.
@@ -39,7 +43,7 @@ Sistema web de gestión comercial y punto de venta diseñado para ferreterías, 
 - **Comprobantes PDF con vista previa embebida:**
   - **Factura A4 estilo oficial ARCA** (`ORIGINAL` + `DUPLICADO` opcional, letra centrada `A`/`B`/`C`/`X`, `COD. 001/006/011`, bloque Emisor/Comprobante/Receptor, **IVA Contenido Ley 27.743** en Factura B, código QR y CAE).
   - **Ticket térmico 80 mm**, Presupuesto, Remito X, Recibo de Cobranza, Orden de Pago, Cierre Z y Acta de Inventario.
-- **Preparado para ARCA (WSFEv1):** arranca bloqueado en modo `interno`/`mock` (`PROD=False`) con `app/arca_adapter.py` listo para conectar `arca_arg` (RG 5616 `CondicionIVAReceptorId`, Ley 27.743, caché de Ticket de Acceso e idempotencia por `external_ref`).
+- **Integración ARCA (WSFEv1 — Homologación lista):** arranca en modo `interno`/`mock` (`PROD=False`) e incluye cliente SOAP liviano en `app/arca_adapter.py` compatible con **ARCA Homologación (`homologacion`)** (`WSAA LoginCms` + caché TA 12 h, `FEDummy`, `FEParamGetPtosVenta`, `FECompUltimoAutorizado`, `FECAESolicitar`, RG 5616 `CondicionIVAReceptorId`, Ley 27.743 `IVA Contenido`, QR oficial RG 4892, botón **Probar conexión ARCA (FEDummy)** en `/admin` e idempotencia por `external_ref`). Producción permanece bloqueada mientras `PROD=False`.
 - **Reportes y Contabilidad opcional (`/reportes`):** dashboard ejecutivo con gráficos Chart.js, rentabilidad por rubro/marca/vendedor, exportación de **Libro IVA Ventas y Compras (CSV/XLSX)** y contabilidad por partida doble opcional (`Libro Diario`, `Balance de Sumas y Saldos` y `Estado de Resultados`).
 
 ### Seguridad y Diseño de Producción
@@ -89,7 +93,7 @@ Por seguridad, el repositorio **no incluye** variables privadas, bases de datos,
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/<tu-usuario>/IdentidadFerretera.git
+git clone https://github.com/gamex99/IdentidadFerretera.git
 cd IdentidadFerretera
 ```
 
@@ -151,7 +155,11 @@ Verificá el estado de salud del backend en `http://127.0.0.1:8000/api/health` (
 | `COOKIE_SECURE` | No | `false` | Poner en `true` al servir sobre **HTTPS**. |
 | `ADMIN_DEFAULT_USER` | No | `admin` | Usuario inicial creado en el primer arranque. |
 | `ADMIN_DEFAULT_PASS` | Sí (1.er inicio) | *(aleatoria)* | Contraseña inicial del usuario `admin` (se hashea con `bcrypt`). Cambiar tras el primer login. |
-| `PROD` | No | `False` | Interruptor de producción fiscal. Mantener en `False` para operar en modo `interno`/`mock`. |
+| `PROD` | No | `False` | Interruptor de producción fiscal. Mantener en `False` para operar en modo `interno`/`mock`/`homologacion`. |
+| `ARCA_MODO` | No | `interno` | Modo fiscal por defecto: `interno`, `mock` o `homologacion` (testing real ARCA con `PROD=False`). |
+| `ARCA_CUIT` | No | *(vacío)* | CUIT de 11 dígitos del emisor para WSAA/WSFEv1 en homologación/producción. |
+| `ARCA_CERT_PATH` | No | *(vacío)* | Ruta al certificado `.crt` emitido por WSASS (permisos `600`, fuera del repo). |
+| `ARCA_KEY_PATH` | No | *(vacío)* | Ruta a la clave privada `.key` asociada al certificado (permisos `600`, fuera del repo). |
 | `TELEGRAM_BOT_TOKEN` | No | *(vacío)* | Token de bot de Telegram para alertas diarias de cheques (48 h) y stock crítico. |
 | `TELEGRAM_CHAT_ID` | No | *(vacío)* | `chat_id` destinatario de las alertas Telegram. |
 | `FERRETERIA_BACKUP_DIR` | No | `<BASE_DIR>/backups` | Directorio destino para el script de backups diarios (`scripts/daily_backup_and_alerts.py`). |
@@ -184,6 +192,8 @@ Verificá el estado de salud del backend en `http://127.0.0.1:8000/api/health` (
 | Atajo | Acción |
 | --- | --- |
 | `Ctrl + K` | Buscador global rápido (productos, clientes y comprobantes desde cualquier pantalla) |
+| `Enter` / `↑` `↓` | Seleccionar y agregar producto directo al carrito desde el buscador instantáneo (0 ms) |
+| `F2` | **Consultar Precio** rápido en memoria (stock, listas 1/2/3 y ubicación) |
 | `F4` | Agregar **Servicio / Ítem Manual** al carrito |
 | `F5` | Agregar el producto seleccionado al carrito |
 | `F6` | **Confirmar venta** (abre modal de cobro único/mixto, Cta. Cte., Presupuesto o Remito) |
@@ -204,13 +214,13 @@ El proyecto incluye 3 suites end-to-end que corren sobre bases SQLite temporales
 
 ```bash
 # Suite núcleo (auth, RBAC, ventas, compras, Cta. Cte., NC, Cierre Z, IVA, contabilidad, PDFs)
-python3 tests_e2e.py
+COOKIE_SECURE=false FERRETERIA_TESTING=1 python3 tests_e2e.py
 
-# Suite extendida (validaciones negativas/fuzz, concurrencia, /pos-movil, /inventario, OCR de facturas)
-python3 tests_extended_e2e.py
+# Suite extendida (validaciones negativas/fuzz, concurrencia, /pos-movil, /inventario, OCR, bloqueo diario de caja)
+COOKIE_SECURE=false FERRETERIA_TESTING=1 python3 tests_extended_e2e.py
 
-# Suite ARS + Servicios + Ítems Manuales + Descripción Editable + PDFs multilínea
-python3 tests_ars_servicios.py
+# Suite ARS + Servicios + Ítems Manuales + Descripción Editable + Búsqueda inteligente + /api/pos/cache
+COOKIE_SECURE=false FERRETERIA_TESTING=1 python3 tests_ars_servicios.py
 ```
 
 ---
@@ -262,6 +272,12 @@ python3 tests_ars_servicios.py
 
 - **IdentidadFerretera** se distribuye **en modo interno/mock (`PROD=False`)**. Antes de emitir comprobantes fiscales reales en Argentina, revisá la normativa vigente de **ARCA**, validá en ambiente de homologación con tu contador y configurá tus certificados digitales.
 - Las contribuciones son bienvenidas: abrí un *Issue* o enviá un *Pull Request* asegurándote de correr las 3 suites de tests (`tests_e2e.py`, `tests_extended_e2e.py`, `tests_ars_servicios.py`) antes de proponer cambios.
+
+## Contacto
+
+¿Consultas, sugerencias, soporte o querés colaborar con **IdentidadFerretera**?
+- **Email:** [facuparon@gmail.com](mailto:facuparon@gmail.com)
+- **Repositorio / Issues:** [github.com/gamex99/IdentidadFerretera](https://github.com/gamex99/IdentidadFerretera)
 
 ## Licencia
 

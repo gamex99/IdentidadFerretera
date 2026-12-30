@@ -212,6 +212,61 @@ def pos_init(user: Dict = Depends(require_user)):
     }
 
 
+@router.get("/pos/cache")
+def pos_cache(user: Dict = Depends(require_user)):
+    """Lightweight snapshot of active clientes & productos/servicios for 0ms client-side search in /pos & /pos-movil."""
+    with get_db() as conn:
+        clientes = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, codigo, nombre, cuit_dni, condicion_iva, condicion_iva_id,
+                       lista_default, limite_credito, saldo_cc, whatsapp
+                FROM clientes
+                WHERE activo = 1
+                ORDER BY CASE WHEN LOWER(nombre) = 'consumidor final' THEN 0 ELSE 1 END, nombre ASC
+                """
+            ).fetchall()
+        ]
+        pres_map: Dict[int, List[Dict[str, Any]]] = {}
+        for pr in conn.execute(
+            """
+            SELECT id, producto_id, nombre, unidad, factor_conversion, codigo_barras, precio_override
+            FROM producto_presentaciones
+            WHERE activo = 1
+            ORDER BY id ASC
+            """
+        ).fetchall():
+            pd = dict(pr)
+            pres_map.setdefault(pd["producto_id"], []).append(pd)
+
+        productos = []
+        for r in conn.execute(
+            """
+            SELECT p.id, p.codigo, p.codigo_barras, p.codigo_proveedor, p.nombre, p.descripcion,
+                   p.tipo_item, p.unidad, p.permite_decimal, p.stock, p.stock_minimo,
+                   p.precio_l1, p.precio_l2, p.precio_l3, p.iva_alicuota,
+                   COALESCE(u.codigo, '') AS ubicacion_codigo,
+                   COALESCE(m.nombre, '') AS marca_nombre,
+                   COALESCE(c.nombre, '') AS categoria_nombre
+            FROM productos p
+            LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
+            LEFT JOIN marcas m ON m.id = p.marca_id
+            LEFT JOIN categorias c ON c.id = p.categoria_id
+            WHERE p.activo = 1
+            ORDER BY p.nombre ASC
+            """
+        ).fetchall():
+            d = dict(r)
+            d["producto_id"] = d["id"]
+            d["presentacion_id"] = None
+            d["factor_conversion"] = "1.000"
+            d["es_servicio"] = (d.get("tipo_item") or "producto") == "servicio"
+            d["presentaciones"] = pres_map.get(d["id"], [])
+            productos.append(d)
+    return {"clientes": clientes, "productos": productos}
+
+
 @router.post("/ventas")
 def create_venta(
     body: VentaCreateIn,

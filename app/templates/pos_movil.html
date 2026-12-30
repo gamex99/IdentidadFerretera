@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=20261229d">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261230a">
   <style>
     html, body { overflow-x: hidden; background: var(--bg); }
     .m-shell { max-width: 680px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding-bottom: 76px; }
@@ -366,13 +366,77 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20261229d"></script>
+<script src="/static/js/app.js?v=20261230a"></script>
 <script>
 const MPOS = {
   cliente: null, cart: [], recargos: {}, medio: 'efectivo', activeProd: null,
   camStream: null, camTimer: null, userRol: "{{ user.rol }}", cajeroEditaServPrice: true,
   caja: null, cajaEstado: 'cerrada', cajaFechaAr: '', hoyAr: '', aperturaDismissed: false,
+  clientesCache: [], productosCache: [], barcodeMap: new Map(), cacheLoaded: false,
 };
+
+const M_COND_IVA_LABELS = {
+  CF: 'Consumidor Final',
+  RI: 'Resp. Inscripto',
+  MT: 'Monotributo',
+  EX: 'Exento',
+  NR: 'No Responsable',
+};
+
+function mNormTxt(s) {
+  return typeof ERP.normalizeText === 'function'
+    ? ERP.normalizeText(s)
+    : String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+async function loadMobileCache() {
+  try {
+    const data = await ERP.api('/api/pos/cache');
+    MPOS.clientesCache = (data.clientes || []).map(c => {
+      const code = String(c.condicion_iva || 'CF').toUpperCase();
+      return Object.assign({}, c, {
+        _q: mNormTxt(`${c.nombre || ''} ${c.cuit_dni || ''} ${c.codigo || ''} ${code} ${M_COND_IVA_LABELS[code] || code}`),
+      });
+    });
+    const bm = new Map();
+    MPOS.productosCache = (data.productos || []).map(p => {
+      const presStr = (p.presentaciones || []).map(pr => `${pr.nombre || ''} ${pr.codigo_barras || ''}`).join(' ');
+      const nCod = mNormTxt(p.codigo || '');
+      const nBar = mNormTxt(p.codigo_barras || '');
+      const nNom = mNormTxt(p.nombre || '');
+      const rec = Object.assign({}, p, {
+        producto_id: p.producto_id || p.id,
+        es_servicio: Boolean(p.es_servicio || (p.tipo_item || 'producto') === 'servicio'),
+        _cod: nCod, _bar: nBar, _nom: nNom,
+        _q: mNormTxt(`${nCod} ${nBar} ${p.codigo_proveedor || ''} ${nNom} ${p.descripcion || ''} ${p.marca_nombre || ''} ${p.categoria_nombre || ''} ${presStr}`),
+      });
+      if (p.codigo) bm.set(String(p.codigo).trim().toUpperCase(), rec);
+      if (p.codigo_barras) bm.set(String(p.codigo_barras).trim().toUpperCase(), rec);
+      (p.presentaciones || []).forEach(pr => {
+        if (pr.codigo_barras) {
+          const fac = Number(pr.factor_conversion || 1);
+          const ovr = Number(pr.precio_override || 0);
+          bm.set(String(pr.codigo_barras).trim().toUpperCase(), Object.assign({}, rec, {
+            presentacion_id: pr.id,
+            nombre: `${p.nombre} [${pr.nombre}]`,
+            unidad: pr.unidad || 'CJA',
+            factor_conversion: fac,
+            permite_decimal: 0,
+            precio_l1: ovr > 0 ? ovr : Number(p.precio_l1) * fac,
+            precio_l2: ovr > 0 ? ovr : Number(p.precio_l2) * fac,
+            precio_l3: ovr > 0 ? ovr : Number(p.precio_l3) * fac,
+            presentaciones: [],
+          }));
+        }
+      });
+      return rec;
+    });
+    MPOS.barcodeMap = bm;
+    MPOS.cacheLoaded = true;
+    // Render initial product list immediately on Buscar tab
+    searchMobile(false);
+  } catch (_) {}
+}
 
 function mGetIvaNum(val) {
   if (val === undefined || val === null || val === '') return 21;
@@ -385,7 +449,10 @@ function mHl(text, q) {
 
 async function initMobilePos(autoPromptCaja = true) {
   try {
-    const d = await ERP.api('/api/pos/init');
+    const [d] = await Promise.all([
+      ERP.api('/api/pos/init'),
+      loadMobileCache(),
+    ]);
     MPOS.recargos = d.recargos_medios_pago || {};
     MPOS.cajeroEditaServPrice = d.cajero_edita_precio_servicio !== false;
     MPOS.caja = d.caja_abierta;
@@ -548,29 +615,71 @@ function getMPrice(p) {
   return Number(p[`precio_l${l}`] || p.precio_l1 || 0);
 }
 
+function filterMobileProducts(rawQ) {
+  const normQ = mNormTxt(rawQ).trim();
+  if (!normQ) return { exactItem: null, items: MPOS.productosCache };
+  const exactItem = MPOS.barcodeMap.get(rawQ.trim().toUpperCase()) || null;
+  const tokens = normQ.split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (let i = 0; i < MPOS.productosCache.length; i++) {
+    const p = MPOS.productosCache[i];
+    let ok = true;
+    for (let t = 0; t < tokens.length; t++) {
+      if (!p._q.includes(tokens[t])) { ok = false; break; }
+    }
+    if (!ok) continue;
+    let rank = 3;
+    if (p._cod === normQ || (p._bar && p._bar === normQ)) rank = 0;
+    else if (p._cod.startsWith(normQ) || (p._bar && p._bar.startsWith(normQ))) rank = 1;
+    else if (p._nom.startsWith(normQ)) rank = 2;
+    scored.push([rank, p]);
+  }
+  scored.sort((a, b) => (a[0] - b[0]) || (a[1]._nom < b[1]._nom ? -1 : 1));
+  const items = scored.map(x => x[1]);
+  if (exactItem && (!items.length || items[0].producto_id !== exactItem.producto_id || exactItem.presentacion_id)) {
+    items.unshift(exactItem);
+  }
+  return { exactItem, items };
+}
+
 async function searchMobile(exactAuto = false) {
   const q = document.getElementById('m-search').value.trim();
   const box = document.getElementById('m-results');
-  if (!q) { box.innerHTML = '<div class="empty-state">Escribí para buscar artículos...</div>'; return; }
   try {
-    const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
-    if (exactAuto && res.items.length >= 1) {
-      addToMobileCart(res.items[0], 1);
-      document.getElementById('m-search').value = '';
-      box.innerHTML = '<div class="empty-state">Escribí para buscar artículos...</div>';
+    let items = [];
+    let exactItem = null;
+    if (MPOS.cacheLoaded) {
+      const f = filterMobileProducts(q);
+      items = f.items;
+      exactItem = f.exactItem;
+    } else if (q) {
+      const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
+      items = res.items || [];
+      exactItem = res.exact_match && items.length ? items[0] : null;
+    } else {
+      box.innerHTML = '<div class="empty-state">Cargando catálogo...</div>';
       return;
     }
-    box.innerHTML = res.items.map((p, idx) => {
-      const esServ = (p.tipo_item || 'producto') === 'servicio';
+
+    if (exactAuto && (exactItem || items.length >= 1)) {
+      addToMobileCart(exactItem || items[0], 1);
+      document.getElementById('m-search').value = '';
+      searchMobile(false);
+      return;
+    }
+    const sliced = items.slice(0, 60);
+    window._mLastResults = sliced;
+    let html = sliced.map((p, idx) => {
+      const esServ = Boolean(p.es_servicio || (p.tipo_item || 'producto') === 'servicio');
       const meta = [p.marca_nombre, p.categoria_nombre].filter(Boolean).join(' · ');
       const stkTxt = esServ
-        ? '<span class="badge badge-blue" style="font-size:10px;padding:1px 5px">SERV</span>'
+        ? '<span class="badge badge-blue" style="font-size:10px;padding:1px 6px">Servicio</span>'
         : `Stk: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>`;
       return `<div class="m-card-prod">
-        <div style="min-width:0;flex:1">
+        <div style="min-width:0;flex:1;cursor:pointer" onclick="quickAddByIdx(${idx})">
           <div style="font-weight:700;font-size:14px">${mHl(p.nombre, q)}</div>
           <div style="font-size:12px;color:var(--text-subtle)">
-            <span class="mono">${mHl(p.codigo, q)}</span> · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} · ${stkTxt}${meta ? ` · ${mHl(meta, q)}` : ''}
+            <span class="mono">${mHl(p.codigo, q)}</span> · ${stkTxt}${p.ubicacion_codigo ? ` · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo)}` : ''}${meta ? ` · ${mHl(meta, q)}` : ''}
           </div>
           <div style="font-weight:800;color:var(--primary);font-size:15px;margin-top:2px" class="tabular">${ERP.fmtArs(getMPrice(p))}</div>
         </div>
@@ -579,8 +688,11 @@ async function searchMobile(exactAuto = false) {
           <button type="button" class="btn btn-primary btn-sm m-touch-btn" onclick="quickAddByIdx(${idx})">+1</button>
         </div>
       </div>`;
-    }).join('') || '<div class="empty-state">Sin productos encontrados.</div>';
-    window._mLastResults = res.items;
+    }).join('');
+    if (items.length > sliced.length) {
+      html += `<div style="text-align:center;font-size:12px;color:var(--text-subtle);padding:8px">Mostrando ${sliced.length} de ${items.length} — escribí para filtrar</div>`;
+    }
+    box.innerHTML = html || '<div class="empty-state">Sin productos encontrados.</div>';
   } catch (err) { ERP.toast(err.message, 'error'); }
 }
 
@@ -830,9 +942,12 @@ function stopCamera() {
 
 async function handleScannedBarcode(code) {
   try {
-    const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(code)}`);
-    if (res.items.length) {
-      const p = res.items[0];
+    let p = MPOS.cacheLoaded ? (MPOS.barcodeMap.get(String(code).trim().toUpperCase()) || null) : null;
+    if (!p) {
+      const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(code)}`);
+      if (res.items.length) p = res.items[0];
+    }
+    if (p) {
       addToMobileCart(p, 1);
       document.getElementById('m-scan-last').innerHTML = `<div class="m-card-prod" style="border-color:var(--emerald)"><div><strong>${ERP.escapeHtml(p.nombre)}</strong><div style="font-size:12px">Código ${ERP.escapeHtml(code)}</div></div><button class="btn btn-xs" onclick="openQtySheet(window._mScannedProd)">Cant/$</button></div>`;
       window._mScannedProd = p;
@@ -924,6 +1039,7 @@ async function submitMobileVenta(btn) {
           <button class="btn m-touch-btn" onclick="ERP.closeModal('modal-m-done');switchMobileTab('buscar')">Nueva Venta</button>
         </div>`;
       ERP.openModal('modal-m-done');
+      loadMobileCache();
     } catch (err) {
       ERP.toast(err.message, 'error');
       if (err.code === 'CAJA_CERRADA' || err.code === 'CAJA_DIA_ANTERIOR') initMobilePos(true);
@@ -932,17 +1048,28 @@ async function submitMobileVenta(btn) {
 }
 
 async function openCliSheet() {
+  document.getElementById('m-cli-q').value = '';
   ERP.openModal('modal-m-cli');
   loadCliSheet('');
 }
 async function loadCliSheet(q) {
-  const res = await ERP.api(`/api/clientes?q=${encodeURIComponent(q)}&page_size=25`);
-  document.getElementById('m-cli-list').innerHTML = res.items.map((c, i) => `
-    <div class="m-card-prod" style="cursor:pointer" onclick="pickCliSheet(${i})">
-      <div><strong>${ERP.escapeHtml(c.nombre)}</strong><div style="font-size:11.5px;color:var(--text-subtle)">${ERP.escapeHtml(c.cuit_dni || '-')} · ${ERP.escapeHtml(c.condicion_iva)}</div></div>
-      <div class="num">${Number(c.saldo_cc) > 0 ? `<span class="badge badge-red">${ERP.fmtArs(c.saldo_cc)}</span>` : '<span class="badge badge-green">OK</span>'}</div>
-    </div>`).join('');
-  window._mCliList = res.items;
+  let items = [];
+  if (MPOS.cacheLoaded) {
+    const nq = mNormTxt(q).trim();
+    const toks = nq ? nq.split(/\s+/).filter(Boolean) : [];
+    items = (toks.length ? MPOS.clientesCache.filter(c => toks.every(t => c._q.includes(t))) : MPOS.clientesCache).slice(0, 60);
+  } else {
+    const res = await ERP.api(`/api/clientes?q=${encodeURIComponent(q)}&page_size=25`);
+    items = res.items || [];
+  }
+  document.getElementById('m-cli-list').innerHTML = items.map((c, i) => {
+    const cc = String(c.condicion_iva || 'CF').toUpperCase();
+    return `<div class="m-card-prod" style="cursor:pointer" onclick="pickCliSheet(${i})">
+      <div><strong>${mHl(c.nombre, q)}</strong><div style="font-size:11.5px;color:var(--text-subtle)">${mHl(c.cuit_dni || '-', q)} · ${ERP.escapeHtml(M_COND_IVA_LABELS[cc] || cc)}</div></div>
+      <div class="num">${Number(c.saldo_cc) > 0 ? `<span class="badge badge-red">${ERP.fmtArs(c.saldo_cc)}</span>` : '<span class="badge badge-green">Al día</span>'}</div>
+    </div>`;
+  }).join('') || '<div class="empty-state">Sin clientes coincidentes</div>';
+  window._mCliList = items;
 }
 function pickCliSheet(i) {
   const c = (window._mCliList || [])[i];
@@ -975,9 +1102,10 @@ async function submitMobileSwitch(btn) {
 
 document.addEventListener('DOMContentLoaded', () => {
   initMobilePos();
-  document.getElementById('m-search').addEventListener('input', ERP.debounce(() => searchMobile(false), 120));
+  document.getElementById('m-search').addEventListener('input', () => searchMobile(false));
+  document.getElementById('m-search').addEventListener('focus', () => { if (MPOS.cacheLoaded) searchMobile(false); });
   document.getElementById('m-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchMobile(true); } });
-  document.getElementById('m-cli-q').addEventListener('input', ERP.debounce(e => loadCliSheet(e.target.value), 200));
+  document.getElementById('m-cli-q').addEventListener('input', e => loadCliSheet(e.target.value));
   document.getElementById('m-bt-scan').addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();

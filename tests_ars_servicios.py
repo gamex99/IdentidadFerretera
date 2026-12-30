@@ -229,7 +229,14 @@ def run_tests():
         assert v0_det["venta"]["concepto_arca"] == 2
         assert v0_det["items"][0]["iva_alicuota"] == "0" or float(v0_det["items"][0]["iva_alicuota"]) == 0.0
         assert float(v0_det["venta"]["iva_contenido"]) == 0.0
-        print("  OK busqueda multi-palabra sin acentos + prioridad + servicio manual IVA 0%")
+        # Verify /api/pos/cache fast in-memory snapshot (Consumidor Final first + products + services)
+        pc = client.get("/api/pos/cache")
+        assert pc.status_code == 200, pc.text
+        pcd = pc.json()
+        assert len(pcd["clientes"]) >= 1 and pcd["clientes"][0]["nombre"] == "Consumidor Final", pcd["clientes"][:2]
+        assert any(it["codigo"] == "CAB-25E" for it in pcd["productos"]), pcd["productos"][:3]
+        assert any(it["codigo"] == "SERV-FLETE" and it["es_servicio"] is True for it in pcd["productos"])
+        print("  OK busqueda multi-palabra sin acentos + prioridad + /api/pos/cache + servicio manual IVA 0%")
 
     print("\nALL ARS + SERVICIOS + MANUAL ITEMS + SMART SEARCH TESTS PASSED 100%!")
 
