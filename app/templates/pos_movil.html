@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=20261230a">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261230b">
   <style>
     html, body { overflow-x: hidden; background: var(--bg); }
     .m-shell { max-width: 680px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding-bottom: 76px; }
@@ -218,12 +218,12 @@
 <!-- MODAL CANTIDAD / VENTA POR IMPORTE ($) -->
 <div id="modal-qty-sheet" class="modal-backdrop">
   <div class="modal-box modal-sm">
-    <div class="modal-header"><h3 class="modal-title" id="qs-name">Agregar</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-qty-sheet')">&times;</button></div>
+    <div class="modal-header"><h3 class="modal-title" id="qs-name">Agregar</h3><button type="button" class="btn btn-ghost btn-icon" onclick="cancelQtySheet()">&times;</button></div>
     <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
       <div style="font-size:13px;color:var(--text-subtle)" id="qs-info"></div>
       <div class="form-group">
         <label class="form-label">Por Cantidad (<span id="qs-uni">U</span>)</label>
-        <input id="qs-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" style="min-height:46px;font-size:16px" oninput="syncFromQty()">
+        <input id="qs-qty" type="text" inputmode="decimal" value="1" autocomplete="off" class="input num" style="min-height:46px;font-size:16px" oninput="sanitizeMobileQty();syncFromQty()">
       </div>
       <div class="form-group" id="qs-amt-wrap">
         <label class="form-label">O vender por Importe ($)</label>
@@ -231,7 +231,7 @@
       </div>
     </div>
     <div class="modal-footer">
-      <button type="button" class="btn" onclick="ERP.closeModal('modal-qty-sheet')">Cancelar</button>
+      <button type="button" class="btn" onclick="cancelQtySheet()">Cancelar</button>
       <button type="button" class="btn btn-primary m-touch-btn" onclick="confirmQtySheet()">Agregar al Ticket</button>
     </div>
   </div>
@@ -366,7 +366,7 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20261230a"></script>
+<script src="/static/js/app.js?v=20261230b"></script>
 <script>
 const MPOS = {
   cliente: null, cart: [], recargos: {}, medio: 'efectivo', activeProd: null,
@@ -662,9 +662,7 @@ async function searchMobile(exactAuto = false) {
     }
 
     if (exactAuto && (exactItem || items.length >= 1)) {
-      addToMobileCart(exactItem || items[0], 1);
-      document.getElementById('m-search').value = '';
-      searchMobile(false);
+      openQtySheet(exactItem || items[0]);
       return;
     }
     const sliced = items.slice(0, 60);
@@ -676,7 +674,7 @@ async function searchMobile(exactAuto = false) {
         ? '<span class="badge badge-blue" style="font-size:10px;padding:1px 6px">Servicio</span>'
         : `Stk: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>`;
       return `<div class="m-card-prod">
-        <div style="min-width:0;flex:1;cursor:pointer" onclick="quickAddByIdx(${idx})">
+        <div style="min-width:0;flex:1;cursor:pointer" onclick="openQtySheetByIdx(${idx})">
           <div style="font-weight:700;font-size:14px">${mHl(p.nombre, q)}</div>
           <div style="font-size:12px;color:var(--text-subtle)">
             <span class="mono">${mHl(p.codigo, q)}</span> · ${stkTxt}${p.ubicacion_codigo ? ` · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo)}` : ''}${meta ? ` · ${mHl(meta, q)}` : ''}
@@ -684,8 +682,7 @@ async function searchMobile(exactAuto = false) {
           <div style="font-weight:800;color:var(--primary);font-size:15px;margin-top:2px" class="tabular">${ERP.fmtArs(getMPrice(p))}</div>
         </div>
         <div style="display:flex;gap:6px">
-          <button type="button" class="btn btn-sm m-touch-btn" onclick="openQtySheetByIdx(${idx})">Cant/$</button>
-          <button type="button" class="btn btn-primary btn-sm m-touch-btn" onclick="quickAddByIdx(${idx})">+1</button>
+          <button type="button" class="btn btn-primary btn-sm m-touch-btn" onclick="openQtySheetByIdx(${idx})">Cant.</button>
         </div>
       </div>`;
     }).join('');
@@ -698,7 +695,7 @@ async function searchMobile(exactAuto = false) {
 
 function quickAddByIdx(i) {
   const p = (window._mLastResults || [])[i];
-  if (p) addToMobileCart(p, 1);
+  if (p) openQtySheet(p);
 }
 
 function openQtySheetByIdx(i) {
@@ -707,36 +704,100 @@ function openQtySheetByIdx(i) {
   openQtySheet(p);
 }
 
+function parseMobileDec(raw) {
+  const s = String(raw == null ? '' : raw).trim().replace(',', '.');
+  if (!s) return NaN;
+  return Number(s);
+}
+
+function sanitizeMobileQty() {
+  const el = document.getElementById('qs-qty');
+  const raw = el.value;
+  let cleaned = raw.replace(/[^0-9.,]/g, '');
+  let sepSeen = false;
+  let out = '';
+  for (const ch of cleaned) {
+    if (ch === '.' || ch === ',') {
+      if (!sepSeen) { sepSeen = true; out += ch; }
+    } else {
+      out += ch;
+    }
+  }
+  if (out !== raw) el.value = out;
+}
+
 function openQtySheet(p) {
   MPOS.activeProd = p;
   const price = getMPrice(p);
-  document.getElementById('qs-name').textContent = p.nombre;
-  document.getElementById('qs-info').textContent = `Precio: ${ERP.fmtArs(price)} / ${p.unidad} · Stock: ${ERP.fmtQty(p.stock)}`;
-  document.getElementById('qs-uni').textContent = p.unidad;
-  document.getElementById('qs-qty').value = '1';
+  const esServ = Boolean(p.es_servicio || (p.tipo_item || 'producto') === 'servicio');
+  document.getElementById('qs-name').textContent = `${p.codigo} - ${p.nombre}`;
+  document.getElementById('qs-info').textContent = esServ
+    ? `Servicio · Precio: ${ERP.fmtArs(price)} / ${p.unidad}`
+    : `Precio: ${ERP.fmtArs(price)} / ${p.unidad} · Stock: ${ERP.fmtQty(p.stock)} ${p.unidad}`;
+  document.getElementById('qs-uni').textContent = p.unidad || 'U';
+  const qtyEl = document.getElementById('qs-qty');
+  qtyEl.value = '1';
   document.getElementById('qs-amt').value = price.toFixed(2);
-  document.getElementById('qs-amt-wrap').style.display = p.permite_decimal ? 'flex' : 'none';
+  document.getElementById('qs-amt-wrap').style.display = (esServ || p.permite_decimal) ? 'flex' : 'none';
   ERP.openModal('modal-qty-sheet');
+  setTimeout(() => { qtyEl.focus(); qtyEl.select(); }, 40);
+}
+
+function cancelQtySheet() {
+  MPOS.activeProd = null;
+  document.getElementById('qs-qty').value = '1';
+  ERP.closeModal('modal-qty-sheet');
+  const sEl = document.getElementById('m-search');
+  if (sEl) sEl.focus();
 }
 
 function syncFromQty() {
   if (!MPOS.activeProd) return;
-  const q = Number(document.getElementById('qs-qty').value || 0);
-  document.getElementById('qs-amt').value = (q * getMPrice(MPOS.activeProd)).toFixed(2);
+  const q = parseMobileDec(document.getElementById('qs-qty').value);
+  if (!Number.isNaN(q) && q >= 0) {
+    document.getElementById('qs-amt').value = (q * getMPrice(MPOS.activeProd)).toFixed(2);
+  }
 }
 
 function syncFromAmt() {
   if (!MPOS.activeProd) return;
   const price = getMPrice(MPOS.activeProd);
-  const amt = Number(document.getElementById('qs-amt').value || 0);
-  if (price > 0) document.getElementById('qs-qty').value = (amt / price).toFixed(3);
+  const amt = parseMobileDec(document.getElementById('qs-amt').value);
+  if (price > 0 && !Number.isNaN(amt) && amt >= 0) {
+    document.getElementById('qs-qty').value = (amt / price).toFixed(3);
+  }
 }
 
 function confirmQtySheet() {
-  const q = Number(document.getElementById('qs-qty').value || 0);
-  if (q <= 0) { ERP.toast('Cantidad inválida', 'warning'); return; }
-  addToMobileCart(MPOS.activeProd, q);
+  const p = MPOS.activeProd;
+  if (!p) return;
+  const qtyEl = document.getElementById('qs-qty');
+  let q = parseMobileDec(qtyEl.value);
+  if (Number.isNaN(q) || q <= 0) {
+    ERP.toast('Ingresá una cantidad mayor a 0', 'warning');
+    qtyEl.focus();
+    qtyEl.select();
+    return;
+  }
+  const esServ = Boolean(p.es_servicio || (p.tipo_item || 'producto') === 'servicio');
+  const allowsDec = esServ || Number(p.permite_decimal || 0) === 1;
+  if (!allowsDec && Math.abs(q - Math.round(q)) > 0.0005) {
+    ERP.toast('Este producto solo admite cantidades enteras', 'warning');
+    qtyEl.focus();
+    qtyEl.select();
+    return;
+  }
+  q = allowsDec ? Number(q.toFixed(3)) : Math.round(q);
+  addToMobileCart(p, q);
+  MPOS.activeProd = null;
+  qtyEl.value = '1';
   ERP.closeModal('modal-qty-sheet');
+  const sEl = document.getElementById('m-search');
+  if (sEl) {
+    sEl.value = '';
+    searchMobile(false);
+    sEl.focus();
+  }
 }
 
 function addToMobileCart(p, qty) {
@@ -1105,6 +1166,14 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('m-search').addEventListener('input', () => searchMobile(false));
   document.getElementById('m-search').addEventListener('focus', () => { if (MPOS.cacheLoaded) searchMobile(false); });
   document.getElementById('m-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchMobile(true); } });
+  document.getElementById('qs-qty').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmQtySheet(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelQtySheet(); }
+  });
+  document.getElementById('qs-amt').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); confirmQtySheet(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelQtySheet(); }
+  });
   document.getElementById('m-cli-q').addEventListener('input', e => loadCliSheet(e.target.value));
   document.getElementById('m-bt-scan').addEventListener('keydown', e => {
     if (e.key === 'Enter') {

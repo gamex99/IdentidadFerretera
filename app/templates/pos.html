@@ -9,7 +9,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=20261230a">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261230b">
+  <style>
+    #pos-scan.pos-preselected { border-color: var(--primary); background: var(--primary-soft); font-weight: 600; }
+    #pos-qty.qty-ready { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); font-weight: 700; }
+  </style>
 </head>
 <body class="pos-mode">
 <div class="pos-shell">
@@ -95,8 +99,8 @@
       </select>
     </div>
     <div class="pos-scan-field">
-      <label class="pos-scan-label" for="pos-qty">Cant.</label>
-      <input id="pos-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" title="Cantidad (soporta decimales)">
+      <label class="pos-scan-label" for="pos-qty">Cant. <span id="pos-qty-uni" style="color:var(--primary);font-weight:700"></span></label>
+      <input id="pos-qty" type="text" inputmode="decimal" value="1" class="input num" autocomplete="off" title="Cantidad (acepta punto o coma; Enter agrega, Esc cancela)">
     </div>
     <div class="pos-scan-field">
       <label class="pos-scan-label" for="pos-importe">Por Importe ($)</label>
@@ -660,7 +664,7 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20261230a"></script>
+<script src="/static/js/app.js?v=20261230b"></script>
 <script>
 const POS = {
   cliente: null,
@@ -1211,10 +1215,54 @@ function updateTotalsUI() {
   document.getElementById('pos-ley27743').style.display = document.getElementById('pos-tipo').value === 'B' ? 'block' : 'none';
 }
 
-// Product Search & Barcode Scanner (0ms in-memory instant cache + auto-open on focus/click + keyboard nav)
+// Product Search & Barcode Scanner (0ms in-memory instant cache + pre-select into Qty -> Enter to add)
 const scanInput = document.getElementById('pos-scan');
+const qtyInput = document.getElementById('pos-qty');
+const presSelect = document.getElementById('pos-pres');
+const importeInput = document.getElementById('pos-importe');
 const prodDd = document.getElementById('pos-prod-dd');
 const POS_PROD_DOM_LIMIT = 60;
+
+function parseDecimalInput(raw) {
+  const s = String(raw == null ? '' : raw).trim().replace(',', '.');
+  if (!s) return NaN;
+  return Number(s);
+}
+
+function updateQtyUnitLabel() {
+  const uniEl = document.getElementById('pos-qty-uni');
+  if (!uniEl) return;
+  if (!POS.selectedProd) {
+    uniEl.textContent = '';
+    return;
+  }
+  const opt = presSelect.selectedOptions[0];
+  const uni = presSelect.value && opt && opt.dataset.uni
+    ? opt.dataset.uni
+    : (POS.selectedProd.unidad || 'U');
+  uniEl.textContent = `(${uni})`;
+}
+
+function clearSelectedProd(clearInputText = true) {
+  POS.selectedProd = null;
+  POS.selectedScanLabel = '';
+  scanInput.classList.remove('pos-preselected');
+  qtyInput.classList.remove('qty-ready');
+  if (clearInputText) scanInput.value = '';
+  qtyInput.value = '1';
+  importeInput.value = '';
+  presSelect.innerHTML = '<option value="">Unidad base</option>';
+  updateQtyUnitLabel();
+}
+
+function cancelSelectedProd() {
+  clearSelectedProd(true);
+  POS.ddItems = [];
+  POS.ddIdx = 0;
+  POS.lastQuery = '';
+  closeProdDd();
+  focusScan(false);
+}
 
 function hl(text, q) {
   return typeof ERP.highlightMatch === 'function' ? ERP.highlightMatch(text, q) : ERP.escapeHtml(text);
@@ -1311,21 +1359,21 @@ function renderProdDropdown(items, query, totalCount) {
   prodDd.querySelectorAll('.pos-dd-item[data-idx]').forEach((el) => {
     const idx = Number(el.dataset.idx);
     el.onmouseenter = () => { POS.ddIdx = idx; updateDdSelection(); };
-    // Instant click-to-add directly to cart!
-    el.onmousedown = (e) => { e.preventDefault(); selectProdFromDd(POS.ddItems[idx], true); };
+    // Pre-select product and jump straight into Cantidad (focus + select)
+    el.onmousedown = (e) => { e.preventDefault(); selectProdFromDd(POS.ddItems[idx]); };
   });
   prodDd.classList.add('open');
 }
 
-async function searchProd(autoAddOnMatch = false) {
+async function searchProd(autoSelectOnMatch = false) {
   const q = scanInput.value.trim();
   if (POS.cacheLoaded) {
     const { exactItem, items, total } = filterProductsInMemory(q);
     POS.lastQuery = q;
     POS.ddExact = Boolean(exactItem);
-    if (autoAddOnMatch) {
-      if (exactItem) { selectProdFromDd(exactItem, true); return; }
-      if (items.length >= 1) { selectProdFromDd(items[0], true); return; }
+    if (autoSelectOnMatch) {
+      if (exactItem) { selectProdFromDd(exactItem); return; }
+      if (items.length >= 1) { selectProdFromDd(items[0]); return; }
       renderProdDropdown([], q, 0);
       return;
     }
@@ -1340,54 +1388,65 @@ async function searchProd(autoAddOnMatch = false) {
     POS.lastQuery = q;
     POS.ddExact = Boolean(res.exact_match);
     const items = res.items || [];
-    if (autoAddOnMatch && items.length >= 1) { selectProdFromDd(items[0], true); return; }
+    if (autoSelectOnMatch && items.length >= 1) { selectProdFromDd(items[0]); return; }
     renderProdDropdown(items, q, items.length);
   } catch (err) {
     ERP.toast(err.message, 'error');
   }
 }
 
-function selectProdFromDd(p, addImmediately) {
+function selectProdFromDd(p) {
+  if (!p) return;
   POS.selectedProd = p;
-  POS.selectedScanLabel = `${p.codigo} - ${p.nombre}`;
+  const uniTxt = p.unidad || 'U';
+  POS.selectedScanLabel = `${p.codigo} - ${p.nombre} [${uniTxt}]`;
   scanInput.value = POS.selectedScanLabel;
+  scanInput.classList.add('pos-preselected');
   POS.ddItems = [];
   POS.ddIdx = 0;
   closeProdDd();
-  const presSel = document.getElementById('pos-pres');
-  presSel.innerHTML = `<option value="">${ERP.escapeHtml(p.unidad)} (x1)</option>`;
+  presSelect.innerHTML = `<option value="">${ERP.escapeHtml(uniTxt)} (x1)</option>`;
   (p.presentaciones || []).forEach(pr => {
-    presSel.innerHTML += `<option value="${pr.id}" data-fac="${pr.factor_conversion}" data-uni="${ERP.escapeHtml(pr.unidad)}" data-nom="${ERP.escapeHtml(pr.nombre)}" data-ovr="${ERP.escapeHtml(pr.precio_override || '')}">${ERP.escapeHtml(pr.nombre)} (x${ERP.fmtQty(pr.factor_conversion)})</option>`;
+    presSelect.innerHTML += `<option value="${pr.id}" data-fac="${pr.factor_conversion}" data-uni="${ERP.escapeHtml(pr.unidad)}" data-nom="${ERP.escapeHtml(pr.nombre)}" data-ovr="${ERP.escapeHtml(pr.precio_override || '')}">${ERP.escapeHtml(pr.nombre)} (x${ERP.fmtQty(pr.factor_conversion)})</option>`;
   });
-  if (addImmediately) addSelectedProduct();
-  else {
-    const qtyEl = document.getElementById('pos-qty');
-    qtyEl.focus();
-    qtyEl.select();
+  updateQtyUnitLabel();
+  const curQty = parseDecimalInput(qtyInput.value);
+  if (Number.isNaN(curQty) || curQty <= 0) {
+    qtyInput.value = '1';
   }
+  qtyInput.classList.add('qty-ready');
+  qtyInput.focus();
+  qtyInput.select();
+  setTimeout(() => {
+    if (document.activeElement === qtyInput) qtyInput.select();
+  }, 0);
 }
 
 function addSelectedProduct() {
   if (!POS.selectedProd) {
     if (prodDd.classList.contains('open') && POS.ddItems.length) {
-      selectProdFromDd(POS.ddItems[POS.ddIdx] || POS.ddItems[0], true);
+      selectProdFromDd(POS.ddItems[POS.ddIdx] || POS.ddItems[0]);
       return;
     }
-    if (scanInput.value.trim()) searchProd(true);
+    if (scanInput.value.trim()) {
+      searchProd(true);
+      return;
+    }
+    ERP.toast('Buscá y seleccioná un producto primero', 'warning', 1800);
+    focusScan(true);
     return;
   }
   const p = POS.selectedProd;
   const lista = Number(document.getElementById('pos-lista').value || 1);
-  const presSel = document.getElementById('pos-pres');
-  const presOpt = presSel.selectedOptions[0];
+  const presOpt = presSelect.selectedOptions[0];
   let presId = p.presentacion_id || null;
   let fac = Number(p.factor_conversion || 1);
   let uni = p.unidad || 'U';
   let nombre = p.nombre;
   let p1 = Number(p.precio_l1), p2 = Number(p.precio_l2), p3 = Number(p.precio_l3);
 
-  if (presSel.value) {
-    presId = Number(presSel.value);
+  if (presSelect.value) {
+    presId = Number(presSelect.value);
     fac = Number(presOpt.dataset.fac || 1);
     uni = presOpt.dataset.uni || 'CJA';
     nombre = `${p.nombre} [${presOpt.dataset.nom}]`;
@@ -1401,12 +1460,14 @@ function addSelectedProduct() {
   const esServ = Boolean(p.es_servicio || (p.tipo_item || 'producto') === 'servicio');
   const allowsDec = esServ || Number(p.permite_decimal || 0) === 1;
 
-  const importeRaw = (document.getElementById('pos-importe').value || '').trim();
-  let qty = Number(String(document.getElementById('pos-qty').value || '1').replace(',', '.'));
+  const importeRaw = (importeInput.value || '').trim();
+  let qty = parseDecimalInput(qtyInput.value);
   if (importeRaw !== '') {
-    const impVal = Number(importeRaw.replace(',', '.'));
+    const impVal = parseDecimalInput(importeRaw);
     if (Number.isNaN(impVal) || impVal <= 0) {
       ERP.toast('Importe inválido', 'warning');
+      importeInput.focus();
+      importeInput.select();
       return;
     }
     if (unitPrice <= 0) {
@@ -1418,6 +1479,8 @@ function addSelectedProduct() {
       const rounded = Math.round(calcQty);
       if (Math.abs(calcQty - rounded) > 0.0005 || rounded < 1) {
         ERP.toast('Este producto no admite cantidades decimales; ajustá el importe o ingresá Cant. entera', 'warning');
+        importeInput.focus();
+        importeInput.select();
         return;
       }
       qty = rounded;
@@ -1425,11 +1488,19 @@ function addSelectedProduct() {
       qty = Number(calcQty.toFixed(3));
     }
   }
-  if (Number.isNaN(qty) || qty <= 0) { ERP.toast('Cantidad inválida', 'warning'); return; }
-  if (!allowsDec && Math.abs(qty - Math.round(qty)) > 0.0005) {
-    ERP.toast('Este producto solo admite cantidades enteras', 'warning');
+  if (Number.isNaN(qty) || qty <= 0) {
+    ERP.toast('Ingresá una cantidad mayor a 0', 'warning');
+    qtyInput.focus();
+    qtyInput.select();
     return;
   }
+  if (!allowsDec && Math.abs(qty - Math.round(qty)) > 0.0005) {
+    ERP.toast('Este producto solo admite cantidades enteras', 'warning');
+    qtyInput.focus();
+    qtyInput.select();
+    return;
+  }
+  qty = allowsDec ? Number(qty.toFixed(3)) : Math.round(qty);
 
   const desc = 0;
   const existing = POS.cart.find(x => x.producto_id === p.producto_id && x.presentacion_id === presId && x.desc_pct === desc);
@@ -1457,15 +1528,10 @@ function addSelectedProduct() {
     POS.activeRowIdx = POS.cart.length - 1;
   }
 
-  POS.selectedProd = null;
-  POS.selectedScanLabel = '';
+  clearSelectedProd(true);
   POS.ddItems = [];
   POS.ddIdx = 0;
   POS.lastQuery = '';
-  scanInput.value = '';
-  document.getElementById('pos-qty').value = '1';
-  document.getElementById('pos-importe').value = '';
-  presSel.innerHTML = '<option value="">Unidad base</option>';
   closeProdDd();
   renderCart();
   focusScan(false);
@@ -1473,18 +1539,23 @@ function addSelectedProduct() {
 
 scanInput.addEventListener('focus', () => {
   if (POS.suppressScanFocusOpen) return;
+  if (POS.selectedProd) clearSelectedProd(true);
   if (POS.cacheLoaded) searchProd(false);
 });
 
 scanInput.addEventListener('click', () => {
+  if (POS.selectedProd) {
+    clearSelectedProd(true);
+    if (POS.cacheLoaded) searchProd(false);
+    return;
+  }
   if (POS.cacheLoaded && !prodDd.classList.contains('open')) {
     searchProd(false);
   }
 });
 
 scanInput.addEventListener('input', () => {
-  POS.selectedProd = null;
-  POS.selectedScanLabel = '';
+  if (POS.selectedProd) clearSelectedProd(false);
   clearTimeout(POS.scanTimer);
   if (POS.cacheLoaded) {
     // 0ms instant in-memory filter on every keystroke!
@@ -1519,6 +1590,9 @@ scanInput.addEventListener('keydown', (e) => {
     if (prodDd.classList.contains('open')) {
       e.preventDefault();
       closeProdDd();
+    } else if (POS.selectedProd) {
+      e.preventDefault();
+      cancelSelectedProd();
     }
     return;
   }
@@ -1527,19 +1601,20 @@ scanInput.addEventListener('keydown', (e) => {
     clearTimeout(POS.scanTimer);
     const q = scanInput.value.trim();
     if (POS.selectedProd && q === POS.selectedScanLabel) {
-      addSelectedProduct();
+      qtyInput.focus();
+      qtyInput.select();
       return;
     }
     if (q && POS.cacheLoaded) {
       const exactHit = POS.barcodeMap.get(q.toUpperCase());
       if (exactHit) {
-        selectProdFromDd(exactHit, true);
+        selectProdFromDd(exactHit);
         return;
       }
     }
     if (prodDd.classList.contains('open') && POS.ddItems.length) {
       const target = POS.ddItems[POS.ddIdx] || POS.ddItems[0];
-      selectProdFromDd(target, true);
+      selectProdFromDd(target);
       return;
     }
     if (q) searchProd(true);
@@ -1682,11 +1757,35 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#pos-cli-dd') && e.target !== cliInput) cancelCliEdit();
 });
 
-document.getElementById('pos-qty').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); addSelectedProduct(); }
+qtyInput.addEventListener('input', () => {
+  const raw = qtyInput.value;
+  let cleaned = raw.replace(/[^0-9.,]/g, '');
+  let sepSeen = false;
+  let out = '';
+  for (const ch of cleaned) {
+    if (ch === '.' || ch === ',') {
+      if (!sepSeen) { sepSeen = true; out += ch; }
+    } else {
+      out += ch;
+    }
+  }
+  if (out !== raw) qtyInput.value = out;
 });
-document.getElementById('pos-importe').addEventListener('keydown', (e) => {
+qtyInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); addSelectedProduct(); }
+  else if (e.key === 'Escape') { e.preventDefault(); cancelSelectedProd(); }
+});
+importeInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addSelectedProduct(); }
+  else if (e.key === 'Escape') { e.preventDefault(); cancelSelectedProd(); }
+});
+presSelect.addEventListener('change', () => {
+  updateQtyUnitLabel();
+  if (POS.selectedProd) { qtyInput.focus(); qtyInput.select(); }
+});
+presSelect.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addSelectedProduct(); }
+  else if (e.key === 'Escape') { e.preventDefault(); cancelSelectedProd(); }
 });
 
 document.getElementById('pos-lista').addEventListener('change', repriceCart);
@@ -2348,7 +2447,7 @@ function addFromPrecioModal(idx) {
   const p = precioItemsCache[idx];
   if (!p) return;
   ERP.closeModal('modal-precio');
-  selectProdFromDd(p, true);
+  selectProdFromDd(p);
 }
 
 document.getElementById('precio-search').addEventListener('input', searchPrecioModal);
