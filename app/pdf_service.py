@@ -126,9 +126,17 @@ def _resolve_logo_path(cfg: Dict[str, str]) -> Path:
     logo_url = cfg.get("logo_url", "")
     if logo_url and "/uploads/" in logo_url:
         fname = logo_url.split("/uploads/")[-1].strip("/")
-        p = UPLOADS_DIR / fname
-        if p.exists() and p.is_file():
-            return p
+        if not fname or "/" in fname or "\\" in fname or ".." in fname:
+            return Path("")
+        ext = Path(fname).suffix.lower()
+        if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+            return Path("")
+        try:
+            p = (UPLOADS_DIR / fname).resolve()
+            if p.parent == UPLOADS_DIR.resolve() and p.exists() and p.is_file():
+                return p
+        except Exception:
+            return Path("")
     return Path("")
 
 

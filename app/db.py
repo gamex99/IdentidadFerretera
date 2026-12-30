@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Optional, Tuple
 
 import bcrypt
 
@@ -107,18 +107,40 @@ def require_caja_abierta_hoy(conn: sqlite3.Connection) -> Dict[str, Any]:
     return st["caja"]
 
 
+_DB_WRITE_VERSION: int = 1
+
+
+def bump_db_version() -> int:
+    global _DB_WRITE_VERSION
+    _DB_WRITE_VERSION += 1
+    return _DB_WRITE_VERSION
+
+
+def get_db_version() -> Tuple[int, int, int]:
+    """Fast coherency token combining in-process write counter + SQLite file/WAL mtime_ns."""
+    try:
+        st = os.stat(str(DB_PATH))
+        wal_path = str(DB_PATH) + "-wal"
+        wal_mt = os.stat(wal_path).st_mtime_ns if os.path.exists(wal_path) else 0
+        return (_DB_WRITE_VERSION, st.st_mtime_ns, wal_mt)
+    except OSError:
+        return (_DB_WRITE_VERSION, 0, 0)
+
+
 def _configure_conn(conn: sqlite3.Connection) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=15000;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA cache_size=-16000;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    conn.execute("PRAGMA mmap_size=67108864;")
     return conn
 
 
 def connect_db(isolation_level: Optional[str] = "") -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=10.0, isolation_level=isolation_level)
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0, isolation_level=isolation_level)
     return _configure_conn(conn)
 
 
@@ -127,7 +149,10 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
     conn = connect_db(isolation_level="")
     try:
         yield conn
+        changed = conn.total_changes > 0
         conn.commit()
+        if changed:
+            bump_db_version()
     except Exception:
         conn.rollback()
         raise
@@ -143,6 +168,7 @@ def atomic_tx() -> Generator[sqlite3.Connection, None, None]:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.execute("COMMIT")
+        bump_db_version()
     except Exception:
         try:
             conn.execute("ROLLBACK")
@@ -907,16 +933,30 @@ def _run_additive_migrations(conn: sqlite3.Connection) -> None:
     row_nf = conn.execute("SELECT valor FROM configuracion WHERE clave = 'nombre_fantasia'").fetchone()
     if row_nf and row_nf["valor"] == "Ferretería ERP & POS":
         conn.execute("UPDATE configuracion SET valor = 'IdentidadFerretera', updated_at = ? WHERE clave = 'nombre_fantasia'", (now_iso(),))
+    # Performance & concurrency indexes (idempotent)
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_arcalog_extref ON arca_log(external_ref, resultado);
+        CREATE INDEX IF NOT EXISTS idx_ventas_estado_fecha ON ventas(estado, fecha, tipo);
+        CREATE INDEX IF NOT EXISTS idx_productos_activo_nombre ON productos(activo, nombre);
+        CREATE INDEX IF NOT EXISTS idx_productos_cod_nocase ON productos(codigo COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_productos_barras_nocase ON productos(codigo_barras COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_pres_barras_nocase ON producto_presentaciones(codigo_barras COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_cc_clientes_mora ON cc_clientes(cliente_id, fecha_vto);
+        """
+    )
 
 
 def init_db() -> None:
     conn = connect_db(isolation_level=None)
     try:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.executescript(SCHEMA_SQL)
         _run_additive_migrations(conn)
     finally:
         conn.close()
     seed_db()
+    bump_db_version()
 
 
 def seed_db() -> None:

@@ -324,6 +324,9 @@ def parse_iva_alicuota(val: Any, field: str = "Alícuota IVA") -> Decimal:
     return Decimal("21")
 
 
+STRICT_INTL_PHONE_RE = re.compile(r"^\+[0-9]{1,4}(?:[\s-]?[0-9]{2,5}){2,4}$")
+
+
 def is_csv_formula(val: Any) -> bool:
     if val is None:
         return False
@@ -333,8 +336,8 @@ def is_csv_formula(val: Any) -> bool:
     if s[0] in ("=", "@", "\t", "\r"):
         return True
     if s[0] in ("+", "-"):
-        # Allow legitimate plain numbers like -123.45 or +54911...
-        if NUMERIC_STRICT_RE.match(s) or PHONE_RE.match(s):
+        # Allow only strictly plain numbers (-123.45) or strict international phone (+54 9 11 5555-0100)
+        if NUMERIC_STRICT_RE.match(s) or STRICT_INTL_PHONE_RE.match(s):
             return False
         return True
     return False
@@ -348,3 +351,23 @@ def sanitize_csv_cell(val: Any) -> str:
     if is_csv_formula(s):
         return "'" + s
     return s
+
+
+async def read_upload_limited(file: Any, max_bytes: int, label: str = "Archivo") -> bytes:
+    """Reads an UploadFile in 64 KiB chunks, aborting immediately if max_bytes is exceeded."""
+    chunks = []
+    total = 0
+    chunk_size = 65536
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            mb = max_bytes // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"{label} supera el límite máximo de {mb} MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)

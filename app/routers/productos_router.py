@@ -1,11 +1,12 @@
 import csv
 import io
 import json
+import os
 import secrets
 import unicodedata
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -13,9 +14,10 @@ from pydantic import BaseModel
 
 from app.auth import get_client_ip, log_audit, require_csrf, require_roles, require_user
 from app.config import ALLOWED_IMAGE_EXTS, ALLOWED_IMAGE_MIMES, MAX_UPLOAD_BYTES, UPLOADS_DIR
-from app.db import atomic_tx, get_config_val, get_db, now_iso
+from app.db import atomic_tx, get_config_val, get_db, get_db_version, now_iso
 from app.labels_service import generate_labels_pdf
 from app.money import D, ZERO, calc_costo_ars, calc_precio_desde_costo, q2, q3, q4
+from app.ocr_service import validate_and_reencode_image
 from app.validators import (
     VALID_MONEDAS,
     VALID_TIPO_ITEM,
@@ -28,6 +30,7 @@ from app.validators import (
     parse_percent,
     parse_qty,
     parse_strict_decimal,
+    read_upload_limited,
     validate_code,
 )
 
@@ -366,96 +369,18 @@ def _norm_search(text: Any) -> str:
     return " ".join(s.lower().split())
 
 
-@router.get("/buscar-pos")
-def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_user)):
-    raw = clean_text(q, max_len=100)
-    norm_q = _norm_search(raw)
-    if not norm_q:
-        return {"exact_match": False, "items": []}
-    tokens = [t for t in norm_q.split(" ") if t]
+_SEARCH_IDX_VER: Tuple[int, int, int] = (0, 0, 0)
+_SEARCH_IDX_ROWS: List[Dict[str, Any]] = []
+_SEARCH_IDX_EXACT: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_search_index() -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    global _SEARCH_IDX_VER, _SEARCH_IDX_ROWS, _SEARCH_IDX_EXACT
+    ver = get_db_version()
+    if _SEARCH_IDX_ROWS and ver == _SEARCH_IDX_VER:
+        return _SEARCH_IDX_ROWS, _SEARCH_IDX_EXACT
 
     with get_db() as conn:
-        # 1. Exact barcode match on producto_presentaciones
-        pres_exact = conn.execute(
-            """
-            SELECT pp.*, p.codigo, p.nombre AS prod_nombre, p.stock, p.stock_minimo,
-                   p.precio_l1, p.precio_l2, p.precio_l3, p.iva_alicuota, p.permite_decimal,
-                   p.tipo_item, u.codigo AS ubicacion_codigo,
-                   m.nombre AS marca_nombre, c.nombre AS categoria_nombre
-            FROM producto_presentaciones pp
-            JOIN productos p ON p.id = pp.producto_id
-            LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
-            LEFT JOIN marcas m ON m.id = p.marca_id
-            LEFT JOIN categorias c ON c.id = p.categoria_id
-            WHERE pp.activo = 1 AND p.activo = 1 AND UPPER(pp.codigo_barras) = UPPER(?)
-            LIMIT 1
-            """,
-            (raw,),
-        ).fetchone()
-        if pres_exact:
-            d = dict(pres_exact)
-            fac = D(d["factor_conversion"])
-            p_ovr = D(d["precio_override"]) if d["precio_override"] else ZERO
-            return {
-                "exact_match": True,
-                "items": [{
-                    "producto_id": d["producto_id"],
-                    "presentacion_id": d["id"],
-                    "codigo": d["codigo"],
-                    "nombre": f"{d['prod_nombre']} [{d['nombre']}]",
-                    "tipo_item": d.get("tipo_item") or "producto",
-                    "unidad": d["unidad"],
-                    "factor_conversion": str(fac),
-                    "permite_decimal": 0,
-                    "stock": d["stock"],
-                    "stock_minimo": d["stock_minimo"],
-                    "ubicacion_codigo": d["ubicacion_codigo"] or "",
-                    "marca_nombre": d["marca_nombre"] or "",
-                    "categoria_nombre": d["categoria_nombre"] or "",
-                    "precio_l1": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l1"]) * fac)),
-                    "precio_l2": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l2"]) * fac)),
-                    "precio_l3": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l3"]) * fac)),
-                    "iva_alicuota": d["iva_alicuota"],
-                    "presentaciones": [],
-                }],
-            }
-
-        # 2. Exact match on productos.codigo_barras or productos.codigo
-        exact = conn.execute(
-            """
-            SELECT p.*, u.codigo AS ubicacion_codigo,
-                   m.nombre AS marca_nombre, c.nombre AS categoria_nombre
-            FROM productos p
-            LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
-            LEFT JOIN marcas m ON m.id = p.marca_id
-            LEFT JOIN categorias c ON c.id = p.categoria_id
-            WHERE p.activo = 1 AND (
-                (p.codigo_barras != '' AND UPPER(p.codigo_barras) = UPPER(?))
-                OR UPPER(p.codigo) = UPPER(?)
-            )
-            LIMIT 1
-            """,
-            (raw, raw),
-        ).fetchone()
-        if exact:
-            pres = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM producto_presentaciones WHERE producto_id = ? AND activo = 1",
-                    (exact["id"],),
-                ).fetchall()
-            ]
-            item = dict(exact)
-            item["producto_id"] = exact["id"]
-            item["presentacion_id"] = None
-            item["factor_conversion"] = "1.000"
-            item["presentaciones"] = pres
-            item["ubicacion_codigo"] = item.get("ubicacion_codigo") or ""
-            item["marca_nombre"] = item.get("marca_nombre") or ""
-            item["categoria_nombre"] = item.get("categoria_nombre") or ""
-            return {"exact_match": True, "items": [item]}
-
-        # 3. Accent-free multi-word AND search across all fields + priority ranking
         all_pres: Dict[int, List[Dict[str, Any]]] = {}
         for pr in conn.execute("SELECT * FROM producto_presentaciones WHERE activo = 1").fetchall():
             pd = dict(pr)
@@ -473,51 +398,115 @@ def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_us
             """
         ).fetchall()
 
-        scored = []
-        for r in rows:
-            d = dict(r)
-            pres_list = all_pres.get(d["id"], [])
-            n_cod = _norm_search(d.get("codigo"))
-            n_bar = _norm_search(d.get("codigo_barras"))
-            n_cprov = _norm_search(d.get("codigo_proveedor"))
-            n_nom = _norm_search(d.get("nombre"))
-            n_desc = _norm_search(d.get("descripcion"))
-            n_marca = _norm_search(d.get("marca_nombre"))
-            n_cat = _norm_search(d.get("categoria_nombre"))
-            n_pres = " ".join(
-                f"{_norm_search(pr.get('nombre'))} {_norm_search(pr.get('codigo_barras'))}"
-                for pr in pres_list
-            )
-            primary_hay = f"{n_cod} {n_bar} {n_cprov} {n_nom}"
-            full_hay = f"{primary_hay} {n_desc} {n_marca} {n_cat} {n_pres}"
+    indexed: List[Dict[str, Any]] = []
+    exact_map: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        d = dict(r)
+        pres_list = all_pres.get(d["id"], [])
+        d["producto_id"] = d["id"]
+        d["presentacion_id"] = None
+        d["factor_conversion"] = "1.000"
+        d["presentaciones"] = pres_list
+        d["ubicacion_codigo"] = d.get("ubicacion_codigo") or ""
+        d["marca_nombre"] = d.get("marca_nombre") or ""
+        d["categoria_nombre"] = d.get("categoria_nombre") or ""
 
-            if not all(tok in full_hay for tok in tokens):
-                continue
+        n_cod = _norm_search(d.get("codigo"))
+        n_bar = _norm_search(d.get("codigo_barras"))
+        n_cprov = _norm_search(d.get("codigo_proveedor"))
+        n_nom = _norm_search(d.get("nombre"))
+        n_desc = _norm_search(d.get("descripcion"))
+        n_marca = _norm_search(d.get("marca_nombre"))
+        n_cat = _norm_search(d.get("categoria_nombre"))
+        n_pres = " ".join(
+            f"{_norm_search(pr.get('nombre'))} {_norm_search(pr.get('codigo_barras'))}"
+            for pr in pres_list
+        )
+        primary_hay = f"{n_cod} {n_bar} {n_cprov} {n_nom}"
+        full_hay = f"{primary_hay} {n_desc} {n_marca} {n_cat} {n_pres}"
 
-            # Priority: 0=exact code/barcode/cprov, 1=code prefix, 2=name prefix, 3=all tokens in primary, 4=multi-field match
-            if n_cod == norm_q or (n_bar and n_bar == norm_q) or (n_cprov and n_cprov == norm_q):
-                rank = 0
-            elif n_cod.startswith(norm_q) or (n_bar and n_bar.startswith(norm_q)):
-                rank = 1
-            elif n_nom.startswith(norm_q):
-                rank = 2
-            elif all(tok in primary_hay for tok in tokens):
-                rank = 3
-            else:
-                rank = 4
+        indexed.append({
+            "n_cod": n_cod,
+            "n_bar": n_bar,
+            "n_cprov": n_cprov,
+            "n_nom": n_nom,
+            "primary_hay": primary_hay,
+            "full_hay": full_hay,
+            "item": d,
+        })
+        if d.get("codigo"):
+            exact_map[str(d["codigo"]).strip().upper()] = d
+        if d.get("codigo_barras"):
+            exact_map[str(d["codigo_barras"]).strip().upper()] = d
+        for pr in pres_list:
+            pbar = str(pr.get("codigo_barras") or "").strip().upper()
+            if pbar:
+                fac = D(pr["factor_conversion"])
+                p_ovr = D(pr["precio_override"]) if pr.get("precio_override") else ZERO
+                exact_map[pbar] = {
+                    "producto_id": d["id"],
+                    "presentacion_id": pr["id"],
+                    "codigo": d["codigo"],
+                    "nombre": f"{d['nombre']} [{pr['nombre']}]",
+                    "tipo_item": d.get("tipo_item") or "producto",
+                    "unidad": pr["unidad"],
+                    "factor_conversion": str(fac),
+                    "permite_decimal": 0,
+                    "stock": d["stock"],
+                    "stock_minimo": d["stock_minimo"],
+                    "ubicacion_codigo": d["ubicacion_codigo"],
+                    "marca_nombre": d["marca_nombre"],
+                    "categoria_nombre": d["categoria_nombre"],
+                    "precio_l1": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l1"]) * fac)),
+                    "precio_l2": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l2"]) * fac)),
+                    "precio_l3": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l3"]) * fac)),
+                    "iva_alicuota": d["iva_alicuota"],
+                    "presentaciones": [],
+                }
 
-            d["producto_id"] = d["id"]
-            d["presentacion_id"] = None
-            d["factor_conversion"] = "1.000"
-            d["presentaciones"] = pres_list
-            d["ubicacion_codigo"] = d.get("ubicacion_codigo") or ""
-            d["marca_nombre"] = d.get("marca_nombre") or ""
-            d["categoria_nombre"] = d.get("categoria_nombre") or ""
-            scored.append((rank, n_nom, d))
+    _SEARCH_IDX_VER = get_db_version()
+    _SEARCH_IDX_ROWS = indexed
+    _SEARCH_IDX_EXACT = exact_map
+    return indexed, exact_map
 
-        scored.sort(key=lambda x: (x[0], x[1]))
-        top_items = [x[2] for x in scored[:15]]
-        exact_hit = bool(scored and scored[0][0] == 0 and len(top_items) == 1)
+
+@router.get("/buscar-pos")
+def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_user)):
+    raw = clean_text(q, max_len=100)
+    norm_q = _norm_search(raw)
+    if not norm_q:
+        return {"exact_match": False, "items": []}
+
+    indexed, exact_map = _get_search_index()
+    hit = exact_map.get(raw.strip().upper())
+    if hit:
+        return {"exact_match": True, "items": [hit]}
+
+    tokens = [t for t in norm_q.split(" ") if t]
+    scored = []
+    for entry in indexed:
+        full_hay = entry["full_hay"]
+        if not all(tok in full_hay for tok in tokens):
+            continue
+        n_cod = entry["n_cod"]
+        n_bar = entry["n_bar"]
+        n_cprov = entry["n_cprov"]
+        n_nom = entry["n_nom"]
+        if n_cod == norm_q or (n_bar and n_bar == norm_q) or (n_cprov and n_cprov == norm_q):
+            rank = 0
+        elif n_cod.startswith(norm_q) or (n_bar and n_bar.startswith(norm_q)):
+            rank = 1
+        elif n_nom.startswith(norm_q):
+            rank = 2
+        elif all(tok in entry["primary_hay"] for tok in tokens):
+            rank = 3
+        else:
+            rank = 4
+        scored.append((rank, n_nom, entry["item"]))
+
+    scored.sort(key=lambda x: (x[0], x[1]))
+    top_items = [x[2] for x in scored[:15]]
+    exact_hit = bool(scored and scored[0][0] == 0 and len(top_items) == 1)
     return {"exact_match": exact_hit, "items": top_items}
 
 
@@ -751,16 +740,26 @@ async def upload_imagen_producto(
     user: Dict = Depends(require_roles("admin", "encargado")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_IMAGE_EXTS or (file.content_type or "") not in ALLOWED_IMAGE_MIMES:
-        raise HTTPException(status_code=400, detail="Formato no permitido (solo PNG/JPG/WEBP)")
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Archivo demasiado grande (máximo 5 MB)")
+    with get_db() as conn:
+        exists = conn.execute("SELECT id FROM productos WHERE id = ?", (prod_id,)).fetchone()
+    if not exists:
+        raise HTTPException(status_code=404, detail="Producto no encontrado")
+    content = await read_upload_limited(file, MAX_UPLOAD_BYTES, label="Imagen")
+    clean_bytes, clean_ext = validate_and_reencode_image(
+        file.filename or "",
+        file.content_type or "",
+        content,
+        max_bytes=MAX_UPLOAD_BYTES,
+        max_side=1200,
+    )
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    fname = f"prod_{prod_id}_{secrets.token_hex(6)}{ext}"
+    fname = f"prod_{prod_id}_{secrets.token_hex(8)}{clean_ext}"
     dest = UPLOADS_DIR / fname
-    dest.write_bytes(content)
+    dest.write_bytes(clean_bytes)
+    try:
+        os.chmod(str(dest), 0o600)
+    except Exception:
+        pass
     url = f"/uploads/{fname}"
     with atomic_tx() as conn:
         conn.execute("UPDATE productos SET imagen_url = ?, updated_at = ? WHERE id = ?", (url, now_iso(), prod_id))
@@ -1034,9 +1033,7 @@ async def importar_preview(
     user: Dict = Depends(require_roles("admin", "encargado")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Archivo demasiado grande (máximo 5 MB)")
+    content = await read_upload_limited(file, MAX_UPLOAD_BYTES, label="Archivo de importación")
     if not content:
         raise HTTPException(status_code=400, detail="El archivo está vacío")
     rows = _parse_import_rows(file.filename or "", content)
@@ -1058,9 +1055,13 @@ def importar_confirmar(
     user: Dict = Depends(require_roles("admin", "encargado")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    rows = payload.get("rows") or []
-    if not rows:
-        raise HTTPException(status_code=400, detail="Sin filas para importar")
+    rows = payload.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(status_code=400, detail="Sin filas válidas para importar")
+    if len(rows) > 2000:
+        raise HTTPException(status_code=400, detail="Máximo 2000 filas por importación.")
+    if any(not isinstance(r, dict) for r in rows):
+        raise HTTPException(status_code=400, detail="Formato de filas inválido.")
 
     validated = [_validate_import_row(idx, r) for idx, r in enumerate(rows, start=1)]
     valid_rows = [v for v in validated if v["valido"]]
@@ -1137,15 +1138,24 @@ def generar_etiquetas(
 ):
     if not body.items:
         raise HTTPException(status_code=400, detail="Seleccioná al menos un producto")
+    if len(body.items) > 100:
+        raise HTTPException(status_code=400, detail="Máximo 100 productos distintos por lote de etiquetas")
     if body.formato not in ("a4", "58mm", "80mm"):
         raise HTTPException(status_code=400, detail="Formato de etiqueta inválido")
     items_for_pdf = []
+    total_copias = 0
     with get_db() as conn:
         for it in body.items:
-            pid = int(it.get("producto_id", 0))
-            copias = int(it.get("copias", 1))
+            try:
+                pid = int(it.get("producto_id", 0))
+                copias = int(it.get("copias", 1))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Ítem de etiqueta inválido")
             if copias < 1 or copias > 100:
                 raise HTTPException(status_code=400, detail="Cantidad de copias debe estar entre 1 y 100")
+            total_copias += copias
+            if total_copias > 300:
+                raise HTTPException(status_code=400, detail="Máximo 300 etiquetas totales por generación")
             row = conn.execute(
                 """
                 SELECT p.*, u.codigo AS ubicacion_codigo

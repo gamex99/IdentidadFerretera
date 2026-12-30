@@ -190,16 +190,24 @@ def list_clientes(
         ).fetchall()
         items = []
         today = today_iso()
+        cli_ids = [r["id"] for r in rows]
+        mora_set = set()
+        if cli_ids:
+            placeholders = ",".join("?" for _ in cli_ids)
+            for mr in conn.execute(
+                f"""
+                SELECT cliente_id FROM cc_clientes
+                WHERE cliente_id IN ({placeholders})
+                  AND CAST(saldo_pendiente_cbte AS REAL) > 0
+                  AND fecha_vto != '' AND fecha_vto < ?
+                GROUP BY cliente_id
+                """,
+                cli_ids + [today],
+            ).fetchall():
+                mora_set.add(mr["cliente_id"])
         for r in rows:
             d = dict(r)
-            venc = conn.execute(
-                """
-                SELECT COUNT(*) AS c FROM cc_clientes
-                WHERE cliente_id = ? AND CAST(saldo_pendiente_cbte AS REAL) > 0 AND fecha_vto != '' AND fecha_vto < ?
-                """,
-                (r["id"], today),
-            ).fetchone()["c"]
-            d["en_mora"] = venc > 0
+            d["en_mora"] = r["id"] in mora_set
             items.append(d)
     return {"items": items, "total": total_cnt, "page": page, "page_size": page_size, "tasa_mora_mensual": str(tasa_mora)}
 
@@ -421,14 +429,28 @@ def registrar_cobranza(
 
         disponible_imputar = q2(max(ZERO, total_pagado - interes_mora))
         if body.imputaciones:
+            seen_cc_ids = set()
+            total_imputado = ZERO
+            imps_clean = []
             for imp in body.imputaciones:
+                if imp.cc_cliente_id in seen_cc_ids:
+                    raise HTTPException(status_code=400, detail="Imputación duplicada en el recibo.")
+                seen_cc_ids.add(imp.cc_cliente_id)
                 m_imp = q2(parse_money(imp.monto, field="Monto imputado", allow_zero=False))
+                total_imputado = q2(total_imputado + m_imp)
+                imps_clean.append((imp.cc_cliente_id, m_imp))
+            if total_imputado > disponible_imputar + Decimal("0.01"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"El total imputado ({total_imputado}) supera el importe disponible ({disponible_imputar}).",
+                )
+            for cc_id, m_imp in imps_clean:
                 cc_row = conn.execute(
                     "SELECT * FROM cc_clientes WHERE id = ? AND cliente_id = ?",
-                    (imp.cc_cliente_id, body.cliente_id),
+                    (cc_id, body.cliente_id),
                 ).fetchone()
                 if not cc_row:
-                    continue
+                    raise HTTPException(status_code=400, detail=f"Comprobante de cuenta corriente #{cc_id} inválido.")
                 pend = q2(cc_row["saldo_pendiente_cbte"])
                 aplicar = min(m_imp, pend)
                 if aplicar > ZERO:
@@ -482,7 +504,9 @@ def registrar_cobranza(
                 cheque_id = c_cur.lastrowid
                 cuenta_id = None
             elif cuenta_id:
-                cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ?", (cuenta_id,)).fetchone()
+                cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ? AND activo = 1", (cuenta_id,)).fetchone()
+                if not cta:
+                    raise HTTPException(status_code=400, detail="Cuenta de tesorería inválida o inactiva.")
                 new_cta_saldo = q2(D(cta["saldo"]) + monto_m)
                 conn.execute("UPDATE cuentas_tesoreria SET saldo = ? WHERE id = ?", (str(new_cta_saldo), cuenta_id))
                 conn.execute(

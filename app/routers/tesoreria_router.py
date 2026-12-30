@@ -278,7 +278,9 @@ def cambiar_estado_cheque(
                 r_b = conn.execute("SELECT id FROM cuentas_tesoreria WHERE tipo = 'banco' AND activo = 1 ORDER BY id ASC LIMIT 1").fetchone()
                 cuenta_id = r_b["id"] if r_b else None
             if cuenta_id:
-                cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ?", (cuenta_id,)).fetchone()
+                cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ? AND activo = 1", (cuenta_id,)).fetchone()
+                if not cta:
+                    raise HTTPException(status_code=400, detail="Cuenta de tesorería destino inválida o inactiva.")
                 imp = q2(ch["importe"])
                 ns = q2(D(cta["saldo"]) + imp)
                 conn.execute("UPDATE cuentas_tesoreria SET saldo = ? WHERE id = ?", (str(ns), cuenta_id))

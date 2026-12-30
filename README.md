@@ -210,9 +210,12 @@ Verificá el estado de salud del backend en `http://127.0.0.1:8000/api/health` (
 
 ## Pruebas automatizadas
 
-El proyecto incluye 3 suites end-to-end que corren sobre bases SQLite temporales aisladas (sin tocar tu base de datos real):
+El proyecto incluye **4 suites automatizadas** que corren sobre bases SQLite temporales aisladas (sin tocar tu base de datos real):
 
 ```bash
+# Suite de seguridad defensiva (guards 401/302, RBAC, CSRF, revocación logout, rate limit, uploads, XSS)
+COOKIE_SECURE=false FERRETERIA_TESTING=1 python3 tests_security.py
+
 # Suite núcleo (auth, RBAC, ventas, compras, Cta. Cte., NC, Cierre Z, IVA, contabilidad, PDFs)
 COOKIE_SECURE=false FERRETERIA_TESTING=1 python3 tests_e2e.py
 

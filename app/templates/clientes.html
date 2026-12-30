@@ -97,7 +97,7 @@ async function loadClientes() {
     const sal = Number(c.saldo_cc || 0);
     const est = c.en_mora ? '<span class="badge badge-red">En Mora</span>' : (sal > 0 ? '<span class="badge badge-amber">Con Saldo</span>' : '<span class="badge badge-green">Al Día</span>');
     const waBtn = c.whatsapp
-      ? `<a class="btn btn-xs btn-success" target="_blank" href="${ERP.whatsappLink(c.whatsapp, `Hola ${c.nombre}, te escribimos por tu estado de cuenta corriente. Saldo actual: ${ERP.fmtArs(sal)}.`)}">WA</a>`
+      ? `<a class="btn btn-xs btn-success" target="_blank" rel="noopener noreferrer" href="${ERP.escapeHtml(ERP.whatsappLink(c.whatsapp, `Hola ${c.nombre}, te escribimos por tu estado de cuenta corriente. Saldo actual: ${ERP.fmtArs(sal)}.`))}">WA</a>`
       : '';
     return `<tr>
       <td class="mono">${ERP.escapeHtml(c.codigo)}</td>
@@ -187,7 +187,7 @@ async function openCC(id) {
       <div>Saldo Actual: <strong style="font-size:20px;color:${Number(c.saldo_cc) > 0 ? 'var(--red)' : 'var(--emerald)'}" class="tabular">${ERP.fmtArs(c.saldo_cc)}</strong> &nbsp;|&nbsp; Límite: <span class="tabular">${ERP.fmtArs(c.limite_credito)}</span></div>
       <div style="display:flex;gap:6px">
         <a class="btn btn-sm" href="/api/clientes/${c.id}/resumen.csv">Exportar CSV</a>
-        ${waHref ? `<a class="btn btn-sm btn-success" target="_blank" href="${waHref}">WhatsApp</a>` : ''}
+        ${waHref ? `<a class="btn btn-sm btn-success" target="_blank" rel="noopener noreferrer" href="${ERP.escapeHtml(waHref)}">WhatsApp</a>` : ''}
       </div>
     </div>
 
@@ -243,7 +243,7 @@ async function openCC(id) {
           <td class="num">${Number(m.debe) > 0 ? ERP.fmtArs(m.debe) : '-'}</td>
           <td class="num" style="color:var(--emerald)">${Number(m.haber) > 0 ? ERP.fmtArs(m.haber) : '-'}</td>
           <td class="num"><strong>${ERP.fmtArs(m.saldo_acumulado)}</strong></td>
-          <td>${m.recibo_id ? `<button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/clientes/recibos/${m.recibo_id}/pdf','Recibo ${ERP.escapeHtml(m.comprobante_ref)}')">Recibo</button>` : (m.venta_id ? `<button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${m.venta_id}/pdf/a4','${ERP.escapeHtml(m.comprobante_ref)}')">Cbte</button>` : '')}</td>
+          <td>${m.recibo_id ? `<button type="button" class="btn btn-xs" data-pdf-url="/api/clientes/recibos/${Number(m.recibo_id)}/pdf" data-pdf-title="Recibo ${ERP.escapeHtml(m.comprobante_ref)}" onclick="ERP.previewPdfFromEl(this)">Recibo</button>` : (m.venta_id ? `<button type="button" class="btn btn-xs" data-pdf-url="/api/ventas/${Number(m.venta_id)}/pdf/a4" data-pdf-title="${ERP.escapeHtml(m.comprobante_ref)}" onclick="ERP.previewPdfFromEl(this)">Cbte</button>` : '')}</td>
         </tr>`).join('') || '<tr><td colspan="6" class="empty-state">Sin movimientos</td></tr>'}
       </tbody>
     </table></div>`;

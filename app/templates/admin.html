@@ -121,7 +121,7 @@
     <div class="card">
       <h3 class="card-title">Backup Manual Descargable (SQLite WAL Safe)</h3>
       <p style="font-size:13px;color:var(--text-subtle)">Genera una copia consistente usando la API oficial <code>sqlite3.backup</code> sin bloquear el mostrador.</p>
-      <a class="btn btn-primary" href="/api/admin/backup">Descargar Backup (.db)</a>
+      <button type="button" class="btn btn-primary" onclick="downloadBackup(this)">Descargar Backup (.db)</button>
     </div>
     <div class="card">
       <h3 class="card-title">Restauración Segura de Backup</h3>
@@ -367,6 +367,29 @@ async function loadAudit() {
     <td class="mono">${ERP.escapeHtml(r.cae || '-')}</td>
     <td style="font-size:12px">${ERP.escapeHtml(r.observaciones)}</td>
   </tr>`).join('') || '<tr><td colspan="7" class="empty-state">Sin operaciones ARCA</td></tr>';
+}
+
+async function downloadBackup(btn) {
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/admin/backup', { method: 'POST' });
+      const blob = await res.blob();
+      const disp = res.headers.get('content-disposition') || '';
+      const m = disp.match(/filename="([^"]+)"/);
+      const fname = m ? m[1] : 'identidadferretera_backup.db';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      ERP.toast(`Backup generado: ${fname}`, 'success');
+    } catch (err) {
+      ERP.toast(err.message, 'error');
+    }
+  });
 }
 
 async function restoreBackup() {

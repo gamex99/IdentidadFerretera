@@ -325,10 +325,12 @@ async function loadProductos() {
     if (delEj) delEj.style.display = res.resumen.ejemplos_count > 0 ? 'inline-flex' : 'none';
 
     const tb = document.getElementById('prod-tbody');
+    ST.itemsMap = {};
     if (!res.items.length) {
       tb.innerHTML = '<tr><td colspan="9" class="empty-state">No se encontraron productos con estos filtros.</td></tr>';
     } else {
       tb.innerHTML = res.items.map(p => {
+        ST.itemsMap[p.id] = p;
         const isServ = (p.tipo_item || 'producto') === 'servicio';
         const stkBadge = !isServ && p.stock_bajo ? '<span class="badge badge-red">Bajo</span>' : '';
         const repoBadge = !isServ && Number(p.sugerencia_reposicion) > 0 ? `<div style="font-size:11px;color:var(--amber)">Pedir: ${ERP.fmtQty(p.sugerencia_reposicion)}</div>` : '';
@@ -346,7 +348,7 @@ async function loadProductos() {
           <td class="num"><strong>${ERP.fmtArs(p.precio_l1)}</strong></td>
           <td class="num" style="font-size:12px;color:var(--text-subtle)">${ERP.fmtArs(p.precio_l2)}<br>${ERP.fmtArs(p.precio_l3)}</td>
           <td>
-            ${CAN_EDIT ? `<button class="btn btn-xs" onclick="openProdModal(${p.id})">Editar</button>${isServ ? '' : ` <button class="btn btn-xs" onclick="openAjusteModal(${p.id}, '${ERP.escapeHtml(p.nombre)}')">Stock</button>`}` : '<span class="badge badge-slate">Lectura</span>'}
+            ${CAN_EDIT ? `<button class="btn btn-xs" onclick="openProdModal(${p.id})">Editar</button>${isServ ? '' : ` <button class="btn btn-xs" onclick="openAjusteModal(${p.id})">Stock</button>`}` : '<span class="badge badge-slate">Lectura</span>'}
           </td>
         </tr>`;
       }).join('');
@@ -471,12 +473,16 @@ async function saveProd(btn) {
   });
 }
 
-async function openAjusteModal(id, nombre) {
+async function openAjusteModal(id) {
   document.getElementById('aj-id').value = id;
-  document.getElementById('aj-title').textContent = `Stock: ${nombre}`;
+  const cached = (ST.itemsMap && ST.itemsMap[id]) || null;
+  document.getElementById('aj-title').textContent = `Stock: ${cached ? cached.nombre : ('#' + id)}`;
   document.getElementById('aj-qty').value = '';
   document.getElementById('aj-mot').value = '';
   const d = await ERP.api(`/api/productos/${id}`);
+  if (d && d.producto && d.producto.nombre) {
+    document.getElementById('aj-title').textContent = `Stock: ${d.producto.nombre}`;
+  }
   document.getElementById('aj-hist').innerHTML = (d.movimientos || []).map(m => `<tr>
     <td>${ERP.escapeHtml(m.created_at.slice(0,16))}</td>
     <td><span class="badge badge-slate">${ERP.escapeHtml(m.tipo)}</span></td>

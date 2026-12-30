@@ -56,8 +56,8 @@ async function loadDocs() {
     <td class="num"><strong>${ERP.fmtArs(v.total)}</strong></td>
     <td>${ERP.estadoBadge(v.estado)}</td>
     <td>
-      <button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/a4','${ERP.escapeHtml(v.numero_completo)} A4')">A4</button>
-      <button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/80mm','${ERP.escapeHtml(v.numero_completo)} 80mm')">80mm</button>
+      <button type="button" class="btn btn-xs" data-pdf-url="/api/ventas/${Number(v.id)}/pdf/a4" data-pdf-title="${ERP.escapeHtml(v.numero_completo)} A4" onclick="ERP.previewPdfFromEl(this)">A4</button>
+      <button type="button" class="btn btn-xs" data-pdf-url="/api/ventas/${Number(v.id)}/pdf/80mm" data-pdf-title="${ERP.escapeHtml(v.numero_completo)} 80mm" onclick="ERP.previewPdfFromEl(this)">80mm</button>
       ${(v.tipo === 'PRESUP' && v.estado === 'pendiente') ? `<a class="btn btn-xs btn-success" href="/pos?load_doc=${v.id}">Facturar en POS</a>` : ''}
     </td>
   </tr>`).join('') || '<tr><td colspan="8" class="empty-state">No hay documentos en esta categoría.</td></tr>';

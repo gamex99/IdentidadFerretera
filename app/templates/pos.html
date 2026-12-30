@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css?v=20261230b">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261230c">
   <style>
     #pos-scan.pos-preselected { border-color: var(--primary); background: var(--primary-soft); font-weight: 600; }
     #pos-qty.qty-ready { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); font-weight: 700; }
@@ -664,7 +664,7 @@
   </div>
 </div>
 
-<script src="/static/js/app.js?v=20261230b"></script>
+<script src="/static/js/app.js?v=20261230c"></script>
 <script>
 const POS = {
   cliente: null,
@@ -1960,18 +1960,29 @@ async function submitVenta(reservar = false) {
 function showComprobanteModal(v) {
   document.getElementById('cbte-modal-title').textContent = `Comprobante ${v.numero_completo}`;
   const waMsg = `Hola ${v.cliente_nombre}! Te enviamos el detalle de tu comprobante ${v.numero_completo} por ${ERP.fmtArs(v.total)}. Gracias por tu compra!`;
-  const waHref = POS.cliente && POS.cliente.whatsapp ? ERP.whatsappLink(POS.cliente.whatsapp, waMsg) : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
-  document.getElementById('cbte-modal-body').innerHTML = `
+  const waHref = POS.cliente && POS.cliente.whatsapp
+    ? ERP.whatsappLink(POS.cliente.whatsapp, waMsg)
+    : `https://wa.me/?text=${encodeURIComponent(waMsg).replace(/'/g, '%27')}`;
+  const body = document.getElementById('cbte-modal-body');
+  body.innerHTML = `
     <div style="text-align:center;margin-bottom:14px">
       <div style="font-size:13px;color:var(--text-subtle)">${ERP.escapeHtml(v.cliente_nombre)}</div>
       <div style="font-size:28px;font-weight:800;color:var(--emerald)" class="tabular">${ERP.fmtArs(v.total)}</div>
       ${v.cae ? `<div class="badge badge-green">CAE: ${ERP.escapeHtml(v.cae)} (Vto: ${ERP.escapeHtml(v.cae_vto)})</div>` : `<div class="badge badge-blue">Modo: ${ERP.escapeHtml(v.arca_estado)}</div>`}
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <button type="button" class="btn btn-primary" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/80mm','Ticket 80mm ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Vista Previa 80mm</button>
-      <button type="button" class="btn" onclick="ERP.previewPdf('/api/ventas/${v.id}/pdf/a4','Factura A4 ${ERP.escapeHtml(v.numero_completo)}','${waHref}')">Vista Previa A4</button>
-      <a class="btn btn-success" style="grid-column:span 2" target="_blank" href="${waHref}">Enviar por WhatsApp (wa.me)</a>
+      <button type="button" id="cbte-btn-80" class="btn btn-primary">Vista Previa 80mm</button>
+      <button type="button" id="cbte-btn-a4" class="btn">Vista Previa A4</button>
+      <a id="cbte-btn-wa" class="btn btn-success" style="grid-column:span 2" target="_blank" rel="noopener noreferrer">Enviar por WhatsApp (wa.me)</a>
     </div>`;
+  const nro = String(v.numero_completo || '');
+  body.querySelector('#cbte-btn-80').addEventListener('click', () => {
+    ERP.previewPdf(`/api/ventas/${Number(v.id)}/pdf/80mm`, `Ticket 80mm ${nro}`, waHref);
+  });
+  body.querySelector('#cbte-btn-a4').addEventListener('click', () => {
+    ERP.previewPdf(`/api/ventas/${Number(v.id)}/pdf/a4`, `Factura A4 ${nro}`, waHref);
+  });
+  body.querySelector('#cbte-btn-wa').href = waHref;
   ERP.openModal('modal-cbte');
 }
 

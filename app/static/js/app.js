@@ -40,7 +40,7 @@ window.ERP = (() => {
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn btn-primary btn-sm" id="erp-pdf-print">Imprimir</button>
               <a class="btn btn-sm" id="erp-pdf-dl" download>Descargar PDF</a>
-              <a class="btn btn-success btn-sm" id="erp-pdf-wa" target="_blank" style="display:none">WhatsApp</a>
+              <a class="btn btn-success btn-sm" id="erp-pdf-wa" target="_blank" rel="noopener noreferrer" style="display:none">WhatsApp</a>
             </div>
             <button type="button" class="btn btn-sm" onclick="ERP.closeModal('erp-pdf-modal')">Cerrar (Esc)</button>
           </div>
@@ -60,6 +60,11 @@ window.ERP = (() => {
       catch (_) { window.open(url, '_blank'); }
     };
     bd.classList.add('open');
+  }
+
+  function previewPdfFromEl(el) {
+    if (!el || !el.dataset) return;
+    previewPdf(el.dataset.pdfUrl || '', el.dataset.pdfTitle || 'Vista Previa PDF', el.dataset.pdfWa || '');
   }
 
   function escapeHtml(val) {
@@ -298,7 +303,8 @@ window.ERP = (() => {
   function whatsappLink(phone, text) {
     const digits = String(phone || '').replace(/\D/g, '');
     if (!digits) return '';
-    return `https://wa.me/${digits}?text=${encodeURIComponent(text || '')}`;
+    const encoded = encodeURIComponent(text || '').replace(/'/g, '%27');
+    return `https://wa.me/${digits}?text=${encoded}`;
   }
 
   // ==================== VALIDATION & LIVE INPUT MASKS ====================
@@ -635,6 +641,7 @@ window.ERP = (() => {
   return {
     setCsrf,
     previewPdf,
+    previewPdfFromEl,
     escapeHtml,
     normalizeText,
     highlightMatch,

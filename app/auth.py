@@ -8,18 +8,49 @@ import bcrypt
 from fastapi import Depends, HTTPException, Request, Response
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
-from app.config import COOKIE_SECURE, SECRET_KEY, SESSION_COOKIE_NAME, SESSION_MAX_AGE
-from app.db import get_config_val, get_db, now_iso
+from app.config import (
+    COOKIE_SECURE,
+    SECRET_KEY,
+    SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE,
+    TRUSTED_PROXIES,
+)
+from app.db import get_config_val, get_db, get_db_version, now_iso
 
 _serializer = URLSafeTimedSerializer(SECRET_KEY, salt="ferreteria-erp-session")
 
-# Sliding-window rate limiter for /login
+# Sliding-window rate limiter for /login (bounded to prevent memory growth)
 _LOGIN_ATTEMPTS: Dict[str, List[float]] = defaultdict(list)
 RATE_LIMIT_MAX = 6
 RATE_LIMIT_WINDOW_SEC = 300  # 5 minutes
 
 # Track last activity per session id (jti) for configurable idle timeout
 _SESSION_LAST_SEEN: Dict[str, float] = {}
+# Server-side revoked session IDs (jti -> revocation timestamp)
+_REVOKED_JTIS: Dict[str, float] = {}
+# Coherent per-db-version user/idle cache (avoids opening a 2nd SQLite conn per read request)
+_AUTH_CACHE_VER: Tuple[int, int, int] = (0, 0, 0)
+_AUTH_USER_CACHE: Dict[int, Optional[Dict[str, Any]]] = {}
+_AUTH_IDLE_MIN_CACHE: int = 60
+
+
+def clear_auth_caches() -> None:
+    global _AUTH_CACHE_VER
+    _AUTH_CACHE_VER = (0, 0, 0)
+    _AUTH_USER_CACHE.clear()
+    _SESSION_LAST_SEEN.clear()
+
+
+def revoke_session_jti(jti: str) -> None:
+    if not jti:
+        return
+    now_ts = time.time()
+    _REVOKED_JTIS[jti] = now_ts
+    _SESSION_LAST_SEEN.pop(jti, None)
+    if len(_REVOKED_JTIS) > 1000:
+        cutoff = now_ts - SESSION_MAX_AGE
+        for k in [k for k, v in _REVOKED_JTIS.items() if v < cutoff]:
+            _REVOKED_JTIS.pop(k, None)
 
 
 def hash_password(plain: str) -> str:
@@ -34,30 +65,57 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 
 def get_client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        return xff.split(",")[0].strip()
-    if request.client:
-        return request.client.host
-    return "unknown"
+    peer = request.client.host if request.client else ""
+    if peer in TRUSTED_PROXIES:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip()[:64]
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri[:64]
+    return peer or "unknown"
 
 
-def check_login_rate_limit(ip: str) -> Tuple[bool, int]:
+def _prune_login_attempts(now: float) -> None:
+    if len(_LOGIN_ATTEMPTS) <= 1000:
+        return
+    for k in list(_LOGIN_ATTEMPTS.keys()):
+        recent = [t for t in _LOGIN_ATTEMPTS[k] if now - t < RATE_LIMIT_WINDOW_SEC]
+        if recent:
+            _LOGIN_ATTEMPTS[k] = recent
+        else:
+            _LOGIN_ATTEMPTS.pop(k, None)
+
+
+def check_login_rate_limit(ip: str, username: str = "") -> Tuple[bool, int]:
     now = time.time()
-    recent = [t for t in _LOGIN_ATTEMPTS[ip] if now - t < RATE_LIMIT_WINDOW_SEC]
-    _LOGIN_ATTEMPTS[ip] = recent
-    if len(recent) >= RATE_LIMIT_MAX:
-        retry_after = int(RATE_LIMIT_WINDOW_SEC - (now - recent[0])) + 1
-        return False, max(retry_after, 1)
+    keys = [f"ip:{ip}"]
+    if username:
+        keys.append(f"u:{username.strip().lower()[:60]}")
+    for k in keys:
+        recent = [t for t in _LOGIN_ATTEMPTS[k] if now - t < RATE_LIMIT_WINDOW_SEC]
+        if recent:
+            _LOGIN_ATTEMPTS[k] = recent
+        else:
+            _LOGIN_ATTEMPTS.pop(k, None)
+        if len(recent) >= RATE_LIMIT_MAX:
+            retry_after = int(RATE_LIMIT_WINDOW_SEC - (now - recent[0])) + 1
+            return False, max(retry_after, 1)
     return True, 0
 
 
-def record_login_failure(ip: str) -> None:
-    _LOGIN_ATTEMPTS[ip].append(time.time())
+def record_login_failure(ip: str, username: str = "") -> None:
+    now = time.time()
+    _prune_login_attempts(now)
+    _LOGIN_ATTEMPTS[f"ip:{ip}"].append(now)
+    if username:
+        _LOGIN_ATTEMPTS[f"u:{username.strip().lower()[:60]}"].append(now)
 
 
-def clear_login_failures(ip: str) -> None:
-    _LOGIN_ATTEMPTS.pop(ip, None)
+def clear_login_failures(ip: str, username: str = "") -> None:
+    _LOGIN_ATTEMPTS.pop(f"ip:{ip}", None)
+    if username:
+        _LOGIN_ATTEMPTS.pop(f"u:{username.strip().lower()[:60]}", None)
 
 
 def create_session_token(
@@ -119,6 +177,7 @@ def clear_session_cookie(response: Response) -> None:
 
 
 def get_current_user_optional(request: Request) -> Optional[Dict[str, Any]]:
+    global _AUTH_CACHE_VER, _AUTH_IDLE_MIN_CACHE
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         return None
@@ -126,13 +185,37 @@ def get_current_user_optional(request: Request) -> Optional[Dict[str, Any]]:
     if not data:
         return None
 
-    with get_db() as conn:
-        row = conn.execute(
-            "SELECT id, username, nombre, email, rol, activo, token_version FROM usuarios WHERE id = ?",
-            (data["uid"],),
-        ).fetchone()
-        idle_min_str = get_config_val(conn, "session_idle_minutes", "60")
+    jti = str(data.get("jti") or "")
+    if jti and jti in _REVOKED_JTIS:
+        return None
 
+    uid = int(data["uid"])
+    ver = get_db_version()
+    if ver != _AUTH_CACHE_VER:
+        _AUTH_USER_CACHE.clear()
+        _AUTH_CACHE_VER = ver
+        with get_db() as conn:
+            idle_min_str = get_config_val(conn, "session_idle_minutes", "60")
+            try:
+                _AUTH_IDLE_MIN_CACHE = int(idle_min_str)
+            except ValueError:
+                _AUTH_IDLE_MIN_CACHE = 60
+            r = conn.execute(
+                "SELECT id, username, nombre, email, rol, activo, token_version FROM usuarios WHERE id = ?",
+                (uid,),
+            ).fetchone()
+            _AUTH_USER_CACHE[uid] = dict(r) if r else None
+    elif uid not in _AUTH_USER_CACHE:
+        with get_db() as conn:
+            r = conn.execute(
+                "SELECT id, username, nombre, email, rol, activo, token_version FROM usuarios WHERE id = ?",
+                (uid,),
+            ).fetchone()
+            if len(_AUTH_USER_CACHE) > 256:
+                _AUTH_USER_CACHE.clear()
+            _AUTH_USER_CACHE[uid] = dict(r) if r else None
+
+    row = _AUTH_USER_CACHE.get(uid)
     if not row or not row["activo"]:
         return None
 
@@ -143,13 +226,9 @@ def get_current_user_optional(request: Request) -> Optional[Dict[str, Any]]:
         return None
 
     # Enforce configurable inactivity timeout
-    try:
-        idle_min = int(idle_min_str)
-    except ValueError:
-        idle_min = 60
+    idle_min = _AUTH_IDLE_MIN_CACHE
     if idle_min > 0:
         now_ts = time.time()
-        jti = data.get("jti", "")
         last_seen = _SESSION_LAST_SEEN.get(jti, float(data.get("iat", now_ts)))
         if (now_ts - last_seen) > (idle_min * 60):
             _SESSION_LAST_SEEN.pop(jti, None)
@@ -164,6 +243,7 @@ def get_current_user_optional(request: Request) -> Optional[Dict[str, Any]]:
         "email": row["email"],
         "rol": row["rol"],
         "csrf": data.get("csrf", ""),
+        "jti": jti,
         "token_version": db_tv,
     }
 

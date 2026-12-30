@@ -1,31 +1,41 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Dict
+from typing import Any, Dict, Tuple
 
 from fastapi import APIRouter, Depends, Query
 
 from app.auth import require_user
-from app.db import get_db
+from app.db import TZ_AR, get_db, get_db_version
 from app.money import D, ZERO, q2
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
+_DASH_CACHE: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+
 
 @router.get("/dashboard/summary")
 def dashboard_summary(user: Dict = Depends(require_user)):
-    today = datetime.now().strftime("%Y-%m-%d")
-    month_start = datetime.now().strftime("%Y-%m-01")
-    d30_start = (datetime.now() - timedelta(days=29)).strftime("%Y-%m-%d")
-    d48h_end = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d")
+    now_ar = datetime.now(TZ_AR)
+    today = now_ar.strftime("%Y-%m-%d")
+    tomorrow = (now_ar + timedelta(days=1)).strftime("%Y-%m-%d")
+    month_start = now_ar.strftime("%Y-%m-01")
+    d30_start = (now_ar - timedelta(days=29)).strftime("%Y-%m-%d")
+    d48h_end = (now_ar + timedelta(days=2)).strftime("%Y-%m-%d")
+
+    is_cajero = user["rol"] == "cajero"
+    cache_key = (get_db_version(), today, is_cajero)
+    cached = _DASH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     with get_db() as conn:
-        # Ventas hoy (excluding PRESUP, REMITO, reservada, anulada)
+        # Ventas hoy (SARGable date range using idx_ventas_estado_fecha)
         v_hoy_rows = conn.execute(
             """
             SELECT tipo, total FROM ventas
-            WHERE substr(fecha,1,10) = ? AND estado = 'confirmada' AND tipo IN ('A','B','C','X','ND','NC')
+            WHERE estado = 'confirmada' AND fecha >= ? AND fecha < ? AND tipo IN ('A','B','C','X','ND','NC')
             """,
-            (today,),
+            (today, tomorrow),
         ).fetchall()
         ventas_hoy = ZERO
         cant_hoy = 0
@@ -36,11 +46,11 @@ def dashboard_summary(user: Dict = Depends(require_user)):
                 ventas_hoy += D(r["total"])
                 cant_hoy += 1
 
-        # Ventas mes + margen real mes
+        # Ventas mes + margen real mes (SARGable)
         v_mes_rows = conn.execute(
             """
             SELECT id, tipo, total, iva FROM ventas
-            WHERE substr(fecha,1,10) >= ? AND estado = 'confirmada' AND tipo IN ('A','B','C','X','ND','NC')
+            WHERE estado = 'confirmada' AND fecha >= ? AND tipo IN ('A','B','C','X','ND','NC')
             """,
             (month_start,),
         ).fetchall()
@@ -56,7 +66,7 @@ def dashboard_summary(user: Dict = Depends(require_user)):
             SELECT v.tipo, vi.cantidad, vi.factor_conversion, vi.costo_unitario_hist
             FROM venta_items vi
             JOIN ventas v ON v.id = vi.venta_id
-            WHERE substr(v.fecha,1,10) >= ? AND v.estado = 'confirmada' AND v.tipo IN ('A','B','C','X','NC')
+            WHERE v.estado = 'confirmada' AND v.fecha >= ? AND v.tipo IN ('A','B','C','X','NC')
             """,
             (month_start,),
         ).fetchall()
@@ -120,18 +130,18 @@ def dashboard_summary(user: Dict = Depends(require_user)):
         cheques_48h = [dict(r) for r in ch_rows]
         cheques_48h_total = q2(sum((D(r["importe"]) for r in ch_rows), ZERO))
 
-        # Chart: Ventas ultimos 30 dias
+        # Chart: Ventas ultimos 30 dias (SARGable)
         v30_rows = conn.execute(
             """
             SELECT substr(fecha,1,10) AS dia, tipo, total
             FROM ventas
-            WHERE substr(fecha,1,10) >= ? AND estado = 'confirmada' AND tipo IN ('A','B','C','X','ND','NC')
+            WHERE estado = 'confirmada' AND fecha >= ? AND tipo IN ('A','B','C','X','ND','NC')
             """,
             (d30_start,),
         ).fetchall()
         by_day: Dict[str, Decimal] = {}
         for i in range(30):
-            day_str = (datetime.now() - timedelta(days=29 - i)).strftime("%Y-%m-%d")
+            day_str = (now_ar - timedelta(days=29 - i)).strftime("%Y-%m-%d")
             by_day[day_str] = ZERO
         for r in v30_rows:
             d_key = r["dia"]
@@ -143,13 +153,13 @@ def dashboard_summary(user: Dict = Depends(require_user)):
             "values": [float(q2(v)) for v in by_day.values()],
         }
 
-        # Donut: Medios de pago del mes
+        # Donut: Medios de pago del mes (SARGable)
         mp_rows = conn.execute(
             """
             SELECT vp.medio, vp.monto, vp.recargo_monto
             FROM venta_pagos vp
             JOIN ventas v ON v.id = vp.venta_id
-            WHERE substr(v.fecha,1,10) >= ? AND v.estado = 'confirmada' AND v.tipo IN ('A','B','C','X','ND')
+            WHERE v.estado = 'confirmada' AND v.fecha >= ? AND v.tipo IN ('A','B','C','X','ND')
             """,
             (month_start,),
         ).fetchall()
@@ -162,7 +172,7 @@ def dashboard_summary(user: Dict = Depends(require_user)):
             "values": [float(q2(v)) for v in mp_totals.values()],
         }
 
-        # Top 10 productos (ultimos 30 dias)
+        # Top 10 productos (ultimos 30 dias, SARGable)
         top_rows = conn.execute(
             """
             SELECT vi.codigo, vi.descripcion,
@@ -170,7 +180,7 @@ def dashboard_summary(user: Dict = Depends(require_user)):
                    SUM(CAST(vi.subtotal_total AS REAL)) AS total
             FROM venta_items vi
             JOIN ventas v ON v.id = vi.venta_id
-            WHERE substr(v.fecha,1,10) >= ? AND v.estado = 'confirmada' AND v.tipo IN ('A','B','C','X')
+            WHERE v.estado = 'confirmada' AND v.fecha >= ? AND v.tipo IN ('A','B','C','X')
             GROUP BY vi.codigo, vi.descripcion
             ORDER BY total DESC
             LIMIT 10
@@ -201,28 +211,32 @@ def dashboard_summary(user: Dict = Depends(require_user)):
             ).fetchall()
         ]
 
-    return {
+    result = {
         "kpis": {
             "ventas_hoy": str(q2(ventas_hoy)),
             "cant_ventas_hoy": cant_hoy,
-            "ventas_mes": str(q2(ventas_mes)),
-            "margen_real_mes": str(margen_real_mes),
-            "margen_pct_mes": str(margen_pct_mes),
+            "ventas_mes": "0.00" if is_cajero else str(q2(ventas_mes)),
+            "margen_real_mes": "0.00" if is_cajero else str(margen_real_mes),
+            "margen_pct_mes": "0.00" if is_cajero else str(margen_pct_mes),
             "efectivo_caja": str(efectivo_caja),
             "caja_abierta": bool(caja_abierta),
             "deuda_cta_cte": str(deuda_cta_cte),
             "deudores_count": deudores_count,
             "stock_critico_count": len(stock_critico_list),
-            "cheques_48h_count": len(cheques_48h),
-            "cheques_48h_total": str(cheques_48h_total),
+            "cheques_48h_count": 0 if is_cajero else len(cheques_48h),
+            "cheques_48h_total": "0.00" if is_cajero else str(cheques_48h_total),
         },
         "chart_30d": chart_30d,
         "chart_medios": chart_medios,
         "top_productos": top_productos,
         "stock_critico": stock_critico_list[:10],
         "deudores_top": deudores_top,
-        "cheques_48h": cheques_48h[:8],
+        "cheques_48h": [] if is_cajero else cheques_48h[:8],
     }
+    if len(_DASH_CACHE) > 8:
+        _DASH_CACHE.clear()
+    _DASH_CACHE[cache_key] = result
+    return result
 
 
 @router.get("/global-search")

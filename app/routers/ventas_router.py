@@ -3,7 +3,7 @@ import os
 import secrets
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
@@ -20,6 +20,7 @@ from app.db import (
     get_config_map,
     get_config_val,
     get_db,
+    get_db_version,
     next_number,
     now_iso,
     require_caja_abierta_hoy,
@@ -180,7 +181,20 @@ def pos_init(user: Dict = Depends(require_user)):
     with get_db() as conn:
         cfg = get_config_map(conn)
         cf = conn.execute("SELECT * FROM clientes WHERE nombre = 'Consumidor Final' LIMIT 1").fetchone()
-        cuentas = [dict(r) for r in conn.execute("SELECT * FROM cuentas_tesoreria WHERE activo = 1 ORDER BY id").fetchall()]
+        if user["rol"] == "cajero":
+            cuentas = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, nombre, tipo FROM cuentas_tesoreria WHERE activo = 1 ORDER BY id"
+                ).fetchall()
+            ]
+        else:
+            cuentas = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM cuentas_tesoreria WHERE activo = 1 ORDER BY id"
+                ).fetchall()
+            ]
         st = get_caja_status(conn)
         caja_dict = _recalc_caja_totals(conn, st["caja"]["id"]) if st["caja"] else None
         desglose = _caja_payment_breakdown(conn, st["caja"]["id"]) if st["caja"] else {}
@@ -212,9 +226,18 @@ def pos_init(user: Dict = Depends(require_user)):
     }
 
 
+_POS_CACHE_VER: Tuple[int, int, int] = (0, 0, 0)
+_POS_CACHE_BYTES: bytes = b""
+
+
 @router.get("/pos/cache")
 def pos_cache(user: Dict = Depends(require_user)):
-    """Lightweight snapshot of active clientes & productos/servicios for 0ms client-side search in /pos & /pos-movil."""
+    """Lightweight version-cached snapshot of active clientes & productos/servicios for 0ms client-side search."""
+    global _POS_CACHE_VER, _POS_CACHE_BYTES
+    ver = get_db_version()
+    if _POS_CACHE_BYTES and ver == _POS_CACHE_VER:
+        return Response(content=_POS_CACHE_BYTES, media_type="application/json")
+
     with get_db() as conn:
         clientes = [
             dict(r)
@@ -264,7 +287,10 @@ def pos_cache(user: Dict = Depends(require_user)):
             d["es_servicio"] = (d.get("tipo_item") or "producto") == "servicio"
             d["presentaciones"] = pres_map.get(d["id"], [])
             productos.append(d)
-    return {"clientes": clientes, "productos": productos}
+    payload_bytes = json.dumps({"clientes": clientes, "productos": productos}, ensure_ascii=False).encode("utf-8")
+    _POS_CACHE_VER = get_db_version()
+    _POS_CACHE_BYTES = payload_bytes
+    return Response(content=payload_bytes, media_type="application/json")
 
 
 @router.post("/ventas")
@@ -348,7 +374,9 @@ def create_venta(
                 if not prod:
                     raise HTTPException(status_code=404, detail=f"Producto ID {raw_it.producto_id} no encontrado.")
                 is_cat_serv = (prod["tipo_item"] or "producto") == "servicio"
-                es_serv = is_cat_serv or es_serv
+                # Server-authoritative item type and factor (client cannot bypass stock deduction)
+                es_serv = is_cat_serv
+                factor = Decimal("1")
                 perm_dec = True if is_cat_serv else bool(prod["permite_decimal"])
                 if raw_it.presentacion_id and not is_cat_serv:
                     pres = conn.execute(
@@ -460,6 +488,7 @@ def create_venta(
 
             suma_base_pagos = ZERO
             cta_cte_monto = ZERO
+            voucher_spent: Dict[int, Decimal] = {}
             for pidx, p in enumerate(body.pagos, start=1):
                 medio = clean_text(p.medio, field=f"Medio pago #{pidx}", max_len=20, required=True).lower()
                 if medio not in ("efectivo", "debito", "credito", "transferencia", "mp", "cta_cte", "cheque", "voucher"):
@@ -467,11 +496,10 @@ def create_venta(
                 monto_p = q2(parse_money(p.monto, field=f"Monto pago #{pidx}", allow_zero=False))
                 suma_base_pagos = q2(suma_base_pagos + monto_p)
 
-                rpct = (
-                    parse_percent(p.recargo_pct, field=f"Recargo pago #{pidx}", min_val=ZERO, max_val=Decimal("100"))
-                    if p.recargo_pct not in (None, "")
-                    else D(recargos_cfg.get(medio, 0))
-                )
+                if user["rol"] in ("admin", "encargado") and p.recargo_pct not in (None, ""):
+                    rpct = parse_percent(p.recargo_pct, field=f"Recargo pago #{pidx}", min_val=ZERO, max_val=Decimal("100"))
+                else:
+                    rpct = D(recargos_cfg.get(medio, 0))
                 rmonto = calc_recargo(monto_p, rpct)
                 recargo_total = q2(recargo_total + rmonto)
 
@@ -485,9 +513,13 @@ def create_venta(
                     ).fetchone()
                     if not v_row:
                         raise HTTPException(status_code=400, detail="Voucher inválido o inactivo.")
-                    if D(v_row["saldo_disponible"]) < monto_p:
-                        raise HTTPException(status_code=400, detail=f"Saldo insuficiente en voucher ({v_row['saldo_disponible']}).")
+                    if v_row["fecha_vto"] and str(v_row["fecha_vto"])[:10] < today:
+                        raise HTTPException(status_code=400, detail="El voucher se encuentra vencido.")
                     v_id = v_row["id"]
+                    new_v_spent = q2(voucher_spent.get(v_id, ZERO) + monto_p)
+                    if D(v_row["saldo_disponible"]) < new_v_spent:
+                        raise HTTPException(status_code=400, detail=f"Saldo insuficiente en voucher ({v_row['saldo_disponible']}).")
+                    voucher_spent[v_id] = new_v_spent
                     voucher_id_used = v_id
                     voucher_monto_total = q2(voucher_monto_total + monto_p)
                 elif medio == "cta_cte":
@@ -690,7 +722,9 @@ def create_venta(
                     otros_total_venta = q2(otros_total_venta + monto_con_rec)
                 else:
                     if cuenta_id:
-                        cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ?", (cuenta_id,)).fetchone()
+                        cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ? AND activo = 1", (cuenta_id,)).fetchone()
+                        if not cta:
+                            raise HTTPException(status_code=400, detail="Cuenta de tesorería inválida o inactiva.")
                         new_sal = q2(D(cta["saldo"]) + monto_con_rec)
                         conn.execute("UPDATE cuentas_tesoreria SET saldo = ? WHERE id = ?", (str(new_sal), cuenta_id))
                         conn.execute(

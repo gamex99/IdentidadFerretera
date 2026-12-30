@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from app.accounting import asiento_compra, asiento_orden_pago
 from app.auth import get_client_ip, log_audit, require_csrf, require_roles, require_user
-from app.config import COMPRAS_UPLOADS_DIR
+from app.config import COMPRAS_UPLOADS_DIR, MAX_OCR_UPLOAD_BYTES
 from app.db import atomic_tx, get_config_map, get_config_val, get_db, next_number, now_iso, today_iso
 from app.money import D, ZERO, calc_precio_desde_costo, q2, q3, q4
 from app.ocr_service import auto_match_extracted, extract_invoice_data, save_and_compress_compra_upload
@@ -23,6 +23,7 @@ from app.validators import (
     parse_iva_alicuota,
     parse_money,
     parse_qty,
+    read_upload_limited,
     validate_code,
     validate_cuit_mod11,
     validate_date_order,
@@ -125,7 +126,7 @@ def _validate_proveedor(body: ProveedorIn) -> Dict[str, Any]:
 
 
 @router.get("/proveedores")
-def list_proveedores(q: str = "", user: Dict = Depends(require_user)):
+def list_proveedores(q: str = "", user: Dict = Depends(require_roles("admin", "encargado"))):
     where = ["activo = 1"]
     params: List[Any] = []
     q_clean = clean_text(q, max_len=100)
@@ -347,11 +348,15 @@ def create_compra(
                 if not desc:
                     desc = prod["nombre"]
                 if raw_it.presentacion_id:
-                    pres = conn.execute("SELECT * FROM producto_presentaciones WHERE id = ?", (raw_it.presentacion_id,)).fetchone()
-                    if pres:
-                        factor = q3(pres["factor_conversion"])
-                        uni = pres["unidad"]
-                        perm_dec = False
+                    pres = conn.execute(
+                        "SELECT * FROM producto_presentaciones WHERE id = ? AND producto_id = ? AND activo = 1",
+                        (raw_it.presentacion_id, prod_id_res),
+                    ).fetchone()
+                    if not pres:
+                        raise HTTPException(status_code=400, detail=f"Presentación ID {raw_it.presentacion_id} inválida para este producto.")
+                    factor = q3(pres["factor_conversion"])
+                    uni = pres["unidad"]
+                    perm_dec = False
 
             qty = q3(parse_qty(raw_it.cantidad, field=f"Cantidad ítem #{idx}", permite_decimal=perm_dec, allow_zero=False))
             unidades_stock = q3(qty * factor)
@@ -399,7 +404,12 @@ def create_compra(
         compra_id = cur.lastrowid
 
         if body.adjunto_id:
-            conn.execute("UPDATE compra_adjuntos SET compra_id = ? WHERE id = ?", (compra_id, body.adjunto_id))
+            adj_cur = conn.execute(
+                "UPDATE compra_adjuntos SET compra_id = ? WHERE id = ? AND compra_id IS NULL",
+                (compra_id, body.adjunto_id),
+            )
+            if adj_cur.rowcount == 0:
+                raise HTTPException(status_code=400, detail="Adjunto no encontrado o ya vinculado a otra compra.")
 
         for it in items_ready:
             conn.execute(
@@ -512,11 +522,25 @@ def create_orden_pago(
         op_id = cur.lastrowid
 
         if body.imputaciones:
+            seen_comp = set()
+            sum_imp = ZERO
+            imps_clean = []
             for imp in body.imputaciones:
+                if imp.compra_id in seen_comp:
+                    raise HTTPException(status_code=400, detail="Compra duplicada en las imputaciones de la OP.")
+                seen_comp.add(imp.compra_id)
                 m_imp = q2(parse_money(imp.monto, field="Monto imputado", allow_zero=False))
-                c_row = conn.execute("SELECT * FROM compras WHERE id = ? AND proveedor_id = ?", (imp.compra_id, body.proveedor_id)).fetchone()
+                sum_imp = q2(sum_imp + m_imp)
+                imps_clean.append((imp.compra_id, m_imp))
+            if sum_imp > total_op + Decimal("0.01"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"El total imputado ({sum_imp}) supera el total de la Orden de Pago ({total_op}).",
+                )
+            for comp_id, m_imp in imps_clean:
+                c_row = conn.execute("SELECT * FROM compras WHERE id = ? AND proveedor_id = ?", (comp_id, body.proveedor_id)).fetchone()
                 if not c_row:
-                    continue
+                    raise HTTPException(status_code=400, detail=f"Compra #{comp_id} no encontrada para este proveedor.")
                 pend = q2(c_row["saldo_pendiente"])
                 aplicar = min(m_imp, pend)
                 if aplicar > ZERO:
@@ -589,7 +613,9 @@ def create_orden_pago(
                         r_c = conn.execute("SELECT id FROM cuentas_tesoreria WHERE tipo = 'banco' AND activo = 1 ORDER BY id ASC LIMIT 1").fetchone()
                     cuenta_id = r_c["id"] if r_c else None
                 if cuenta_id:
-                    cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ?", (cuenta_id,)).fetchone()
+                    cta = conn.execute("SELECT saldo FROM cuentas_tesoreria WHERE id = ? AND activo = 1", (cuenta_id,)).fetchone()
+                    if not cta:
+                        raise HTTPException(status_code=400, detail="Cuenta de tesorería inválida o inactiva.")
                     new_sal = q2(D(cta["saldo"]) - monto_m)
                     conn.execute("UPDATE cuentas_tesoreria SET saldo = ? WHERE id = ?", (str(new_sal), cuenta_id))
                     conn.execute(
@@ -661,7 +687,7 @@ async def escanear_factura_compra(
     user: Dict = Depends(require_roles("admin", "encargado")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    content = await file.read()
+    content = await read_upload_limited(file, MAX_OCR_UPLOAD_BYTES, label="Factura")
     saved = save_and_compress_compra_upload(file.filename or "factura", file.content_type or "", content)
     now = now_iso()
 

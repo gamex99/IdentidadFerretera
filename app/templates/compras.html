@@ -245,7 +245,7 @@ async function openProvCC(provId) {
 
     <h4 style="margin:0 0 6px">Órdenes de Pago Emitidas</h4>
     <div class="table-wrap" style="max-height:200px;overflow-y:auto"><table class="tbl"><thead><tr><th>Nro OP</th><th>Fecha</th><th class="num">Total</th><th>PDF</th></tr></thead><tbody>
-      ${d.ordenes_pago.map(o => `<tr><td class="mono">${ERP.escapeHtml(o.nro_op)}</td><td>${ERP.escapeHtml(o.fecha.slice(0,10))}</td><td class="num">${ERP.fmtArs(o.total)}</td><td><button type="button" class="btn btn-xs" onclick="ERP.previewPdf('/api/ordenes-pago/${o.id}/pdf','Orden de Pago ${ERP.escapeHtml(o.nro_op)}')">PDF</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">Sin órdenes de pago</td></tr>'}
+      ${d.ordenes_pago.map(o => `<tr><td class="mono">${ERP.escapeHtml(o.nro_op)}</td><td>${ERP.escapeHtml(o.fecha.slice(0,10))}</td><td class="num">${ERP.fmtArs(o.total)}</td><td><button type="button" class="btn btn-xs" data-pdf-url="/api/ordenes-pago/${Number(o.id)}/pdf" data-pdf-title="Orden de Pago ${ERP.escapeHtml(o.nro_op)}" onclick="ERP.previewPdfFromEl(this)">PDF</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">Sin órdenes de pago</td></tr>'}
     </tbody></table></div>`;
 }
 

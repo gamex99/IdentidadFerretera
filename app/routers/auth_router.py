@@ -14,6 +14,7 @@ from app.auth import (
     record_login_failure,
     require_csrf,
     require_user,
+    revoke_session_jti,
     set_session_cookie,
     verify_password,
 )
@@ -36,28 +37,28 @@ class ChangePassIn(BaseModel):
 def login(body: LoginIn, request: Request, response: Response):
     ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")
-    ok, retry_after = check_login_rate_limit(ip)
+    uname = body.username.strip()
+    ok, retry_after = check_login_rate_limit(ip, uname)
     if not ok:
         with get_db() as conn:
-            log_session_event(conn, None, body.username.strip(), ip, ua, "rate_limit", f"Retry in {retry_after}s")
+            log_session_event(conn, None, uname, ip, ua, "rate_limit", f"Retry in {retry_after}s")
         raise HTTPException(
             status_code=429,
             detail=f"Demasiados intentos fallidos. Reintentá en {retry_after} segundos.",
             headers={"Retry-After": str(retry_after)},
         )
 
-    uname = body.username.strip()
     with get_db() as conn:
         user = conn.execute(
             "SELECT id, username, nombre, email, password_hash, rol, activo, token_version FROM usuarios WHERE username = ?",
             (uname,),
         ).fetchone()
         if not user or not user["activo"] or not verify_password(body.password, user["password_hash"]):
-            record_login_failure(ip)
+            record_login_failure(ip, uname)
             log_session_event(conn, user["id"] if user else None, uname, ip, ua, "login_fail", "Credenciales inválidas")
             raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos")
 
-        clear_login_failures(ip)
+        clear_login_failures(ip, uname)
         token, csrf = create_session_token(
             user["id"], user["username"], user["rol"], user["nombre"], int(user["token_version"] or 1)
         )
@@ -81,22 +82,22 @@ def switch_user(body: LoginIn, request: Request, response: Response, current: Di
     """Fast cashier switch in POS without losing current cart state."""
     ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")
-    ok, retry_after = check_login_rate_limit(ip)
+    uname = body.username.strip()
+    ok, retry_after = check_login_rate_limit(ip, uname)
     if not ok:
         raise HTTPException(status_code=429, detail=f"Demasiados intentos fallidos. Reintentá en {retry_after}s.")
 
-    uname = body.username.strip()
     with get_db() as conn:
         user = conn.execute(
             "SELECT id, username, nombre, email, password_hash, rol, activo, token_version FROM usuarios WHERE username = ?",
             (uname,),
         ).fetchone()
         if not user or not user["activo"] or not verify_password(body.password, user["password_hash"]):
-            record_login_failure(ip)
+            record_login_failure(ip, uname)
             log_session_event(conn, user["id"] if user else None, uname, ip, ua, "switch_fail", f"Desde {current['username']}")
             raise HTTPException(status_code=401, detail="Credenciales incorrectas para cambio de cajero.")
 
-        clear_login_failures(ip)
+        clear_login_failures(ip, uname)
         token, csrf = create_session_token(
             user["id"], user["username"], user["rol"], user["nombre"], int(user["token_version"] or 1)
         )
@@ -127,6 +128,7 @@ def active_users_list(user: Dict = Depends(require_user)):
 def logout(request: Request, response: Response, user: Dict = Depends(require_csrf)):
     ip = get_client_ip(request)
     ua = request.headers.get("user-agent", "")
+    revoke_session_jti(user.get("jti", ""))
     with get_db() as conn:
         log_session_event(conn, user["id"], user["username"], ip, ua, "logout", "")
     clear_session_cookie(response)
@@ -147,8 +149,8 @@ def me(user: Dict = Depends(require_user)):
 
 @router.post("/change-password")
 def change_password(body: ChangePassIn, request: Request, response: Response, user: Dict = Depends(require_csrf)):
-    if len(body.new_password) < 6:
-        raise HTTPException(status_code=400, detail="La nueva contraseña debe tener al menos 6 caracteres")
+    if len(body.new_password) < 6 or len(body.new_password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="La nueva contraseña debe tener entre 6 y 72 caracteres")
     with atomic_tx() as conn:
         row = conn.execute("SELECT password_hash, token_version FROM usuarios WHERE id = ?", (user["id"],)).fetchone()
         if not row or not verify_password(body.current_password, row["password_hash"]):

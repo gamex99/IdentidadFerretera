@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import sqlite3
 from datetime import datetime
@@ -10,16 +11,18 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Res
 from pydantic import BaseModel
 
 from app.arca_adapter import get_arca_status, get_ta_cache_info, wsfe_dummy
-from app.auth import get_client_ip, hash_password, log_audit, require_csrf, require_roles
+from app.auth import clear_auth_caches, get_client_ip, hash_password, log_audit, require_csrf, require_roles
 from app.config import ALLOWED_IMAGE_EXTS, ALLOWED_IMAGE_MIMES, ARCA_PROD, BACKUPS_DIR, DB_PATH, MAX_UPLOAD_BYTES, PROD, UPLOADS_DIR
-from app.db import atomic_tx, get_config_map, get_db, now_iso, set_config_val
+from app.db import atomic_tx, bump_db_version, get_config_map, get_db, init_db, now_iso, set_config_val
 from app.money import ZERO, q2
+from app.ocr_service import validate_and_reencode_image
 from app.telegram_notify import send_telegram
 from app.validators import (
     VALID_COND_IVA,
     clean_text,
     parse_money,
     parse_percent,
+    read_upload_limited,
     validate_code,
     validate_cuit_mod11,
     validate_email,
@@ -48,7 +51,7 @@ class UserUpdateIn(BaseModel):
 
 
 @router.get("/config")
-def get_admin_config(user: Dict = Depends(require_roles("admin", "encargado"))):
+def get_admin_config(user: Dict = Depends(require_roles("admin"))):
     with get_db() as conn:
         cfg = get_config_map(conn)
     return {"config": cfg, "arca_status": get_arca_status(cfg)}
@@ -153,15 +156,22 @@ async def upload_logo(
     user: Dict = Depends(require_roles("admin")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_IMAGE_EXTS or (file.content_type or "") not in ALLOWED_IMAGE_MIMES:
-        raise HTTPException(status_code=400, detail="Logo debe ser PNG, JPG o WEBP.")
-    content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Logo supera el límite de 5 MB.")
+    content = await read_upload_limited(file, MAX_UPLOAD_BYTES, label="Logo")
+    clean_bytes, clean_ext = validate_and_reencode_image(
+        file.filename or "",
+        file.content_type or "",
+        content,
+        max_bytes=MAX_UPLOAD_BYTES,
+        max_side=1200,
+    )
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    fname = f"logo_{secrets.token_hex(6)}{ext}"
-    (UPLOADS_DIR / fname).write_bytes(content)
+    fname = f"logo_{secrets.token_hex(8)}{clean_ext}"
+    dest = UPLOADS_DIR / fname
+    dest.write_bytes(clean_bytes)
+    try:
+        os.chmod(str(dest), 0o600)
+    except Exception:
+        pass
     url = f"/uploads/{fname}"
     with atomic_tx() as conn:
         set_config_val(conn, "logo_url", url)
@@ -185,8 +195,8 @@ def create_usuario(
 ):
     if body.rol not in ("admin", "encargado", "cajero"):
         raise HTTPException(status_code=400, detail="Rol inválido.")
-    if len(body.password or "") < 6:
-        raise HTTPException(status_code=400, detail="Contraseña mínima: 6 caracteres.")
+    if len(body.password or "") < 6 or len((body.password or "").encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Contraseña debe tener entre 6 y 72 caracteres.")
     uname = validate_code(body.username, field="Usuario", required=True).lower()
     nombre = clean_text(body.nombre, field="Nombre completo", max_len=120, required=True)
     email = validate_email(body.email, field="Email", required=False)
@@ -228,9 +238,16 @@ def update_usuario(
             raise HTTPException(status_code=404, detail="Usuario no encontrado.")
         if uid == user["id"] and not body.activo:
             raise HTTPException(status_code=400, detail="No podés desactivar tu propio usuario.")
+        if old["rol"] == "admin" and (body.rol != "admin" or not body.activo):
+            admins_left = conn.execute(
+                "SELECT COUNT(*) AS c FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id != ?",
+                (uid,),
+            ).fetchone()["c"]
+            if admins_left < 1:
+                raise HTTPException(status_code=400, detail="Debe permanecer al menos un administrador activo.")
         if body.password:
-            if len(body.password) < 6:
-                raise HTTPException(status_code=400, detail="Contraseña mínima: 6 caracteres.")
+            if len(body.password) < 6 or len(body.password.encode("utf-8")) > 72:
+                raise HTTPException(status_code=400, detail="Contraseña debe tener entre 6 y 72 caracteres.")
             conn.execute(
                 "UPDATE usuarios SET nombre=?, email=?, rol=?, activo=?, password_hash=?, token_version = token_version + 1, updated_at=? WHERE id=?",
                 (nombre, email, body.rol, 1 if body.activo else 0, hash_password(body.password), now, uid),
@@ -277,14 +294,15 @@ def get_auditoria(
     }
 
 
-@router.get("/backup")
+@router.post("/backup")
 def download_backup(
     request: Request,
     user: Dict = Depends(require_roles("admin")),
+    _csrf: Dict = Depends(require_csrf),
 ):
     BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    dest = BACKUPS_DIR / f"ferreteria_manual_{ts}.db"
+    dest = BACKUPS_DIR / f"ferreteria_manual_{ts}_{secrets.token_hex(4)}.db"
     src_conn = sqlite3.connect(str(DB_PATH))
     dst_conn = sqlite3.connect(str(dest))
     try:
@@ -292,6 +310,10 @@ def download_backup(
     finally:
         dst_conn.close()
         src_conn.close()
+    try:
+        os.chmod(str(dest), 0o600)
+    except Exception:
+        pass
     data = dest.read_bytes()
     with get_db() as conn:
         log_audit(conn, user, "admin", "backup_manual", "database", dest.name, None, {"bytes": len(data)}, get_client_ip(request))
@@ -309,32 +331,41 @@ async def restore_backup(
     user: Dict = Depends(require_roles("admin")),
     _csrf: Dict = Depends(require_csrf),
 ):
-    content = await file.read()
+    content = await read_upload_limited(file, 50 * 1024 * 1024, label="Backup")
     if len(content) < 100 or not content.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=400, detail="El archivo no es una base de datos SQLite válida.")
-    if len(content) > 50 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Archivo de backup excede 50 MB.")
 
     BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    tmp_path = BACKUPS_DIR / f"restore_candidate_{ts}.db"
+    tmp_path = BACKUPS_DIR / f"restore_candidate_{ts}_{secrets.token_hex(4)}.db"
     tmp_path.write_bytes(content)
+    try:
+        os.chmod(str(tmp_path), 0o600)
+    except Exception:
+        pass
 
+    required_tables = {"usuarios", "configuracion", "productos", "clientes", "ventas"}
     try:
         chk = sqlite3.connect(str(tmp_path))
-        res = chk.execute("PRAGMA integrity_check").fetchone()
-        has_users = chk.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='usuarios'").fetchone()
-        chk.close()
-        if not res or res[0] != "ok" or not has_users:
+        try:
+            res = chk.execute("PRAGMA integrity_check").fetchone()
+            tables = {
+                r[0]
+                for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            triggers = chk.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall()
+        finally:
+            chk.close()
+        if not res or res[0] != "ok" or not required_tables.issubset(tables) or triggers:
             tmp_path.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Backup corrupto o sin esquema válido de IdentidadFerretera.")
+            raise HTTPException(status_code=400, detail="Backup corrupto, con triggers no permitidos o sin esquema válido de IdentidadFerretera.")
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception:
         tmp_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=f"Error validando backup: {exc}")
+        raise HTTPException(status_code=400, detail="Error validando el archivo de backup SQLite.")
 
-    safety = BACKUPS_DIR / f"pre_restore_safety_{ts}.db"
+    safety = BACKUPS_DIR / f"pre_restore_safety_{ts}_{secrets.token_hex(4)}.db"
     src_c = sqlite3.connect(str(DB_PATH))
     saf_c = sqlite3.connect(str(safety))
     try:
@@ -342,6 +373,10 @@ async def restore_backup(
     finally:
         saf_c.close()
         src_c.close()
+    try:
+        os.chmod(str(safety), 0o600)
+    except Exception:
+        pass
 
     cand_c = sqlite3.connect(str(tmp_path))
     live_c = sqlite3.connect(str(DB_PATH))
@@ -351,6 +386,10 @@ async def restore_backup(
         live_c.close()
         cand_c.close()
     tmp_path.unlink(missing_ok=True)
+
+    init_db()
+    clear_auth_caches()
+    bump_db_version()
 
     with get_db() as conn:
         log_audit(conn, user, "admin", "restore_backup", "database", file.filename or "upload", None, {"safety": safety.name}, get_client_ip(request))
@@ -366,8 +405,8 @@ def test_arca_connection(
         cfg = get_config_map(conn)
     try:
         dummy = wsfe_dummy()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Error conectando con ARCA Homologación (FEDummy): {exc}")
+    except Exception:
+        raise HTTPException(status_code=502, detail="No se pudo conectar con ARCA Homologación (FEDummy).")
     ta_info = get_ta_cache_info("wsfe", "homo")
     return {
         "ok": True,

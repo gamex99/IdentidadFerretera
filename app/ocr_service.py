@@ -23,6 +23,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 
+Image.MAX_IMAGE_PIXELS = 25_000_000
+
 from app.config import (
     ALLOWED_OCR_EXTS,
     ALLOWED_OCR_MIMES,
@@ -48,6 +50,51 @@ def detect_magic_mime(content: bytes) -> Optional[str]:
     if content.startswith(b"%PDF-"):
         return "application/pdf"
     return None
+
+
+def validate_and_reencode_image(
+    filename: str,
+    content_type: str,
+    content: bytes,
+    max_bytes: int = 5 * 1024 * 1024,
+    max_side: int = 1200,
+) -> Tuple[bytes, str]:
+    """Validates image magic bytes + Pillow decode and re-encodes cleanly (strips polyglot/EXIF)."""
+    if not content:
+        raise HTTPException(status_code=400, detail="El archivo de imagen está vacío.")
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail="La imagen supera el límite permitido.")
+    ext = Path(filename or "").suffix.lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="Formato no permitido (solo PNG, JPG o WEBP).")
+    if (content_type or "").lower() not in {"image/png", "image/jpeg", "image/webp"}:
+        raise HTTPException(status_code=400, detail="Tipo MIME de imagen no permitido.")
+    magic = detect_magic_mime(content)
+    if magic not in {"image/png", "image/jpeg", "image/webp"}:
+        raise HTTPException(status_code=400, detail="El contenido real del archivo no es una imagen válida.")
+    try:
+        img = Image.open(io.BytesIO(content))
+        img.verify()
+        img = Image.open(io.BytesIO(content))
+        img = ImageOps.exif_transpose(img)
+        if max(img.size) > max_side:
+            img.thumbnail((max_side, max_side), Image.LANCZOS)
+        out = io.BytesIO()
+        if magic == "image/png":
+            if img.mode not in ("RGBA", "RGB", "LA", "L"):
+                img = img.convert("RGBA")
+            img.save(out, format="PNG", optimize=True)
+            return out.getvalue(), ".png"
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        elif img.mode == "L":
+            img = img.convert("RGB")
+        img.save(out, format="JPEG", quality=85, optimize=True)
+        return out.getvalue(), ".jpg"
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Imagen corrupta o no procesable.")
 
 
 def save_and_compress_compra_upload(filename: str, content_type: str, content: bytes) -> Dict[str, Any]:
@@ -144,7 +191,7 @@ def _call_vision_api(image_bytes: bytes, mime_type: str, provider: str, api_key:
     try:
         if provider == "gemini":
             mdl = model or "gemini-2.0-flash"
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
             body = {
                 "contents": [{
                     "parts": [
@@ -153,7 +200,12 @@ def _call_vision_api(image_bytes: bytes, mime_type: str, provider: str, api_key:
                     ]
                 }]
             }
-            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
             with urllib.request.urlopen(req, timeout=25) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 txt = data["candidates"][0]["content"]["parts"][0]["text"]

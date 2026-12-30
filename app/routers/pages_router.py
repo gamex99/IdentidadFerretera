@@ -153,14 +153,18 @@ def page_admin(request: Request):
 
 
 @router.get("/uploads/{filename}")
-def serve_upload(filename: str):
-    """Serve validated image uploads only (never executables or path traversal)."""
+def serve_upload(filename: str, request: Request):
+    """Serve validated image uploads only (logos public for login; product images require auth)."""
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Archivo inválido")
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_IMAGE_EXTS:
         raise HTTPException(status_code=403, detail="Tipo de archivo no permitido")
+    if not filename.startswith("logo_"):
+        user = get_current_user_optional(request)
+        if not user:
+            raise HTTPException(status_code=401, detail="Sesión requerida")
     target = (UPLOADS_DIR / filename).resolve()
     if target.parent != UPLOADS_DIR.resolve() or not target.exists():
         raise HTTPException(status_code=404, detail="Archivo no encontrado")
-    return FileResponse(str(target))
+    return FileResponse(str(target), headers={"X-Content-Type-Options": "nosniff"})
