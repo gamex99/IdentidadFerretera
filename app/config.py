@@ -25,6 +25,10 @@ COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
 
 PROD = os.environ.get("PROD", "False").lower() == "true"
 ARCA_PROD = False  # Hard-locked to False until explicit production activation
+ARCA_CUIT = os.environ.get("ARCA_CUIT", "").strip()
+ARCA_MODO = os.environ.get("ARCA_MODO", "interno").strip().lower()
+ARCA_CERT_PATH = os.environ.get("ARCA_CERT_PATH", str(CERTS_DIR / "arca_homo.crt")).strip()
+ARCA_KEY_PATH = os.environ.get("ARCA_KEY_PATH", str(CERTS_DIR / "arca_homo.key")).strip()
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")

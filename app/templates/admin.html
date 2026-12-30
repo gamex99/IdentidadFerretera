@@ -52,11 +52,17 @@
 
       <div class="card" style="background:var(--surface-2);padding:12px;display:flex;flex-direction:column;gap:10px">
         <strong style="font-size:12.5px">Módulos y Facturación Electrónica (ARCA)</strong>
-        <div class="form-group"><label class="form-label">Modo ARCA (PROD=False protegido)</label>
-          <select id="cfg-arca" class="select">
-            <option value="interno">Modo Interno (sin conexión externa)</option>
-            <option value="mock">Modo Mock (simula CAE + valida RG 5616 y Ley 27.743)</option>
-          </select>
+        <div class="form-group">
+          <label class="form-label" for="cfg-arca">Modo ARCA (PROD=False protegido)</label>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <select id="cfg-arca" class="select" style="flex:1;min-width:240px">
+              <option value="interno">Modo Interno (sin conexión externa)</option>
+              <option value="mock">Modo Mock (simula CAE + valida RG 5616 y Ley 27.743)</option>
+              <option value="homologacion">Modo Homologación (Testing ARCA real — PROD=False)</option>
+            </select>
+            <button type="button" id="btn-arca-test" class="btn btn-sm" onclick="testArcaConnection(this)">Probar conexión ARCA (FEDummy)</button>
+          </div>
+          <div id="arca-test-result" style="font-size:12px;color:var(--text-subtle);margin-top:4px"></div>
         </div>
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Expiración Inactividad (min, 0=off)</label><input id="cfg-idle" type="number" min="0" max="1440" data-mask="int" class="input input-sm num"></div>
@@ -181,6 +187,7 @@ async function loadConfig() {
   document.getElementById('cfg-tg').checked = c.telegram_alerts === '1';
   document.getElementById('cfg-neg').checked = c.stock_negativo_permitido === '1';
   document.getElementById('cfg-caj-serv').checked = (c.cajero_edita_precio_servicio ?? '1') === '1';
+  renderArcaTaInfo(res.arca_status && res.arca_status.ta_homo);
   try {
     const rec = JSON.parse(c.recargos_medios_pago || '{}');
     document.getElementById('rec-credito').value = rec.credito ?? 10;
@@ -235,6 +242,35 @@ async function uploadLogo() {
     ERP.toast('Logo actualizado', 'success');
     setTimeout(() => location.reload(), 600);
   } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function renderArcaTaInfo(ta, dummy = null) {
+  const box = document.getElementById('arca-test-result');
+  if (!box) return;
+  const parts = [];
+  if (dummy) {
+    const okAll = dummy.AppServer === 'OK' && dummy.DbServer === 'OK' && dummy.AuthServer === 'OK';
+    parts.push(`<span class="badge ${okAll ? 'badge-green' : 'badge-red'}">FEDummy</span> App: <strong>${ERP.escapeHtml(dummy.AppServer || '-')}</strong> · DB: <strong>${ERP.escapeHtml(dummy.DbServer || '-')}</strong> · Auth: <strong>${ERP.escapeHtml(dummy.AuthServer || '-')}</strong>`);
+  }
+  if (ta && ta.exists && ta.expiration) {
+    parts.push(`TA cacheado (${ERP.escapeHtml(ta.file)}): <span class="badge ${ta.valid ? 'badge-green' : 'badge-amber'}">${ta.valid ? 'Vigente' : 'Vencido'}</span> vence <strong>${ERP.escapeHtml(ta.expiration.replace('T', ' ').slice(0, 19))}</strong>`);
+  } else {
+    parts.push('TA cacheado: <em>sin generar aún</em>');
+  }
+  box.innerHTML = parts.join(' &nbsp;|&nbsp; ');
+}
+
+async function testArcaConnection(btn) {
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/admin/arca-test', { method: 'POST' });
+      renderArcaTaInfo(res.ta, res.dummy);
+      ERP.toast(`ARCA Homologación OK (App:${res.dummy.AppServer} / DB:${res.dummy.DbServer} / Auth:${res.dummy.AuthServer})`, 'success', 4500);
+    } catch (err) {
+      document.getElementById('arca-test-result').innerHTML = `<span style="color:var(--red)">${ERP.escapeHtml(err.message)}</span>`;
+      ERP.toast(err.message, 'error');
+    }
+  });
 }
 
 async function testTelegram() {

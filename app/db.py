@@ -3,7 +3,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, Generator, List, Optional
 
@@ -17,6 +17,8 @@ from app.config import (
 )
 from app.money import D, q2
 
+TZ_AR = timezone(timedelta(hours=-3))  # America/Argentina/Buenos_Aires (UTC-3, sin DST)
+
 RG5616_COND_IVA_MAP = {
     "RI": 1,   # IVA Responsable Inscripto
     "EX": 4,   # IVA Sujeto Exento
@@ -27,11 +29,82 @@ RG5616_COND_IVA_MAP = {
 
 
 def now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(TZ_AR).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def today_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d")
+    return datetime.now(TZ_AR).strftime("%Y-%m-%d")
+
+
+def format_date_ar(iso_str: str) -> str:
+    s = str(iso_str or "")[:10]
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return f"{s[8:10]}/{s[5:7]}/{s[0:4]}"
+    return s
+
+
+class CajaGuardError(Exception):
+    """HTTP 409 business conflict when caja is closed, stale (previous day), or already open."""
+
+    def __init__(self, code: str, detail: str, fecha_apertura: str = "", status_code: int = 409):
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+        self.fecha_apertura = fecha_apertura
+        self.status_code = status_code
+
+
+def get_caja_status(conn: sqlite3.Connection) -> Dict[str, Any]:
+    hoy = today_iso()
+    turno = conn.execute(
+        "SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not turno:
+        return {
+            "estado": "cerrada",
+            "caja": None,
+            "es_dia_anterior": False,
+            "fecha_apertura_ar": "",
+            "hoy": hoy,
+            "hoy_ar": format_date_ar(hoy),
+        }
+    t_dict = dict(turno)
+    f_ap = str(t_dict.get("fecha_apertura") or "")[:10]
+    f_ap_ar = format_date_ar(f_ap)
+    if f_ap and f_ap < hoy:
+        return {
+            "estado": "dia_anterior",
+            "caja": t_dict,
+            "es_dia_anterior": True,
+            "fecha_apertura_ar": f_ap_ar,
+            "hoy": hoy,
+            "hoy_ar": format_date_ar(hoy),
+        }
+    return {
+        "estado": "abierta",
+        "caja": t_dict,
+        "es_dia_anterior": False,
+        "fecha_apertura_ar": f_ap_ar,
+        "hoy": hoy,
+        "hoy_ar": format_date_ar(hoy),
+    }
+
+
+def require_caja_abierta_hoy(conn: sqlite3.Connection) -> Dict[str, Any]:
+    st = get_caja_status(conn)
+    if st["estado"] == "cerrada":
+        raise CajaGuardError(
+            code="CAJA_CERRADA",
+            detail="La caja está cerrada. Debés realizar la Apertura de Caja del día antes de operar.",
+        )
+    if st["estado"] == "dia_anterior":
+        f_ar = st["fecha_apertura_ar"]
+        raise CajaGuardError(
+            code="CAJA_DIA_ANTERIOR",
+            detail=f"Tenés una caja abierta del {f_ar}. Debés realizar el Cierre Z para poder abrir la caja de hoy.",
+            fecha_apertura=f_ar,
+        )
+    return st["caja"]
 
 
 def _configure_conn(conn: sqlite3.Connection) -> sqlite3.Connection:

@@ -7,6 +7,7 @@ Incluye:
 - Recibo de Cobranza, Orden de Pago, Cierre Z
 - Acta de Toma de Inventario Físico (A4)
 """
+import base64
 import io
 import json
 from pathlib import Path
@@ -131,6 +132,45 @@ def _resolve_logo_path(cfg: Dict[str, str]) -> Path:
     return Path("")
 
 
+def _build_arca_qr_url(venta: Dict[str, Any], cfg: Dict[str, str], cod_arca: str) -> str:
+    """Construye URL oficial de QR ARCA/AFIP (RG 4892) cuando hay CAE, o JSON interno."""
+    cuit_digits = "".join(ch for ch in str(cfg.get("cuit") or "") if ch.isdigit())
+    rec_digits = "".join(ch for ch in str(venta.get("cliente_cuit") or "") if ch.isdigit())
+    if len(rec_digits) == 11:
+        tipo_doc, nro_doc = 80, int(rec_digits)
+    elif len(rec_digits) in (7, 8) and int(rec_digits) > 0:
+        tipo_doc, nro_doc = 96, int(rec_digits)
+    else:
+        tipo_doc, nro_doc = 99, 0
+    cae_digits = "".join(ch for ch in str(venta.get("cae") or "") if ch.isdigit())
+    qr_obj = {
+        "ver": 1,
+        "fecha": str(venta.get("fecha") or "")[:10],
+        "cuit": int(cuit_digits) if len(cuit_digits) == 11 else 0,
+        "ptoVta": int(venta.get("pto_vta") or 1),
+        "tipoCmp": int(cod_arca) if str(cod_arca).isdigit() else 0,
+        "nroCmp": int(venta.get("nro_cbte") or 1),
+        "importe": float(q2(venta.get("total"))),
+        "moneda": "PES",
+        "ctz": 1,
+        "tipoDocRec": tipo_doc,
+        "nroDocRec": nro_doc,
+        "tipoCodAut": "E",
+        "codAut": int(cae_digits) if cae_digits else 0,
+    }
+    raw_json = json.dumps(qr_obj, separators=(",", ":"))
+    if cae_digits:
+        b64 = base64.b64encode(raw_json.encode("utf-8")).decode("ascii")
+        return f"https://www.afip.gob.ar/fe/qr/?p={b64}"
+    return raw_json
+
+
+def _is_homologacion_doc(venta: Dict[str, Any], cfg: Dict[str, str]) -> bool:
+    est = str(venta.get("arca_estado") or "").lower()
+    modo = str(cfg.get("arca_modo") or "").lower()
+    return est.startswith("homologacion") or (modo == "homologacion" and venta.get("tipo") in ("A", "B", "C", "NC", "ND"))
+
+
 def generate_venta_pdf_80mm(
     venta: Dict[str, Any],
     items: List[Dict[str, Any]],
@@ -164,6 +204,9 @@ def generate_venta_pdf_80mm(
     if venta["tipo"] in ("REMITO", "X", "PRESUP"):
         pdf.set_font("Helvetica", "B", 7.5)
         pdf.cell(72, 4, _safe("DOCUMENTO NO VALIDO COMO FACTURA"), ln=1, align="C")
+    elif _is_homologacion_doc(venta, cfg):
+        pdf.set_font("Helvetica", "B", 7)
+        pdf.multi_cell(72, 3.5, _safe("AMBIENTE DE HOMOLOGACION - SIN VALIDEZ FISCAL"), align="C")
     pdf.set_font("Helvetica", "B", 9)
     pdf.cell(72, 4.5, _safe(f"Nro: {venta['numero_completo']}"), ln=1, align="C")
     pdf.set_font("Helvetica", "", 7.5)
@@ -243,24 +286,16 @@ def generate_venta_pdf_80mm(
             pdf.cell(28, 3.5, _safe(fmt_ars(tot_p)), align="R", ln=1)
 
     pdf.ln(1.5)
+    pdf.set_font("Helvetica", "B", 6.8)
+    if _is_homologacion_doc(venta, cfg):
+        pdf.multi_cell(72, 3.4, _safe("AMBIENTE DE HOMOLOGACION - SIN VALIDEZ FISCAL"), align="C")
     pdf.set_font("Helvetica", "", 6.8)
     if venta.get("cae"):
         pdf.cell(72, 3.5, _safe(f"CAE: {venta['cae']}  |  Vto: {venta.get('cae_vto', '')}"), ln=1, align="C")
     else:
         pdf.cell(72, 3.5, _safe(f"Modo fiscal: {venta.get('arca_estado', 'interno').upper()}"), ln=1, align="C")
 
-    qr_data = json.dumps({
-        "ver": 1,
-        "fecha": venta["fecha"][:10],
-        "cuit": cfg.get("cuit", ""),
-        "ptoVta": int(venta.get("pto_vta") or 1),
-        "tipoCmp": cod_arca,
-        "nroCmp": int(venta.get("nro_cbte") or 1),
-        "importe": float(q2(venta["total"])),
-        "moneda": "PES",
-        "ctz": 1,
-        "codAut": venta.get("cae", ""),
-    })
+    qr_data = _build_arca_qr_url(venta, cfg, cod_arca)
     pdf.ln(1.5)
     pdf.image(_make_qr_bytes(qr_data), x=28, w=24)
     pdf.ln(2)
@@ -396,6 +431,12 @@ def _render_arca_a4_copy(
         pdf.set_fill_color(254, 243, 199)
         pdf.set_font("Helvetica", "B", 8.5)
         pdf.cell(190, 5.5, "DOCUMENTO NO VALIDO COMO FACTURA", border=1, align="C", fill=True, ln=1)
+        cur_y += 7.5
+    elif _is_homologacion_doc(venta, cfg):
+        pdf.set_xy(10, cur_y + 1)
+        pdf.set_fill_color(254, 243, 199)
+        pdf.set_font("Helvetica", "B", 8.5)
+        pdf.cell(190, 5.5, "AMBIENTE DE HOMOLOGACION - SIN VALIDEZ FISCAL", border=1, align="C", fill=True, ln=1)
         cur_y += 7.5
     else:
         cur_y += 1.5
@@ -562,24 +603,15 @@ def _render_arca_a4_copy(
     pdf.cell(48, 7, "Importe Total:", align="R")
     pdf.cell(29, 7, _safe(fmt_ars(venta["total"])), align="R")
 
-    # 6. Pie ARCA: QR + CAE + Fecha Vto CAE
+    # 6. Pie ARCA: QR oficial + CAE + Fecha Vto CAE + leyenda Homologación si aplica
     fy = ty + 37
-    qr_data = json.dumps({
-        "ver": 1,
-        "fecha": venta["fecha"][:10],
-        "cuit": cfg.get("cuit", ""),
-        "ptoVta": int(venta.get("pto_vta") or 1),
-        "tipoCmp": cod_arca,
-        "nroCmp": int(venta.get("nro_cbte") or 1),
-        "importe": float(q2(venta["total"])),
-        "moneda": "PES",
-        "ctz": 1,
-        "codAut": venta.get("cae", ""),
-    })
+    qr_data = _build_arca_qr_url(venta, cfg, cod_arca)
     pdf.image(_make_qr_bytes(qr_data), x=12, y=fy, w=25)
     pdf.set_xy(40, fy + 2)
     pdf.set_font("Helvetica", "B", 9.5)
-    pdf.cell(75, 5, "Comprobante Autorizado" if venta.get("cae") else _safe(f"Modo: {venta.get('arca_estado','interno').upper()}"))
+    is_homo = _is_homologacion_doc(venta, cfg)
+    hdr_auth = "Comprobante Autorizado (HOMOLOGACION)" if (venta.get("cae") and is_homo) else ("Comprobante Autorizado" if venta.get("cae") else _safe(f"Modo: {venta.get('arca_estado','interno').upper()}"))
+    pdf.cell(75, 5, hdr_auth)
     pdf.set_font("Helvetica", "B", 9)
     pdf.cell(40, 5, "CAE Nro:", align="R")
     pdf.set_font("Helvetica", "", 9)
@@ -587,7 +619,7 @@ def _render_arca_a4_copy(
 
     pdf.set_x(40)
     pdf.set_font("Helvetica", "I", 7.2)
-    pdf.cell(75, 4.5, _safe(cfg.get("pie_comprobante", ""))[:58])
+    pdf.cell(75, 4.5, _safe("AMBIENTE DE HOMOLOGACION - SIN VALIDEZ FISCAL" if is_homo else cfg.get("pie_comprobante", ""))[:58])
     pdf.set_font("Helvetica", "B", 9)
     pdf.cell(40, 4.5, "Fecha de Vto. de CAE:", align="R")
     pdf.set_font("Helvetica", "", 9)

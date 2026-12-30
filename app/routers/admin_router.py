@@ -9,9 +9,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel
 
-from app.arca_adapter import get_arca_status
+from app.arca_adapter import get_arca_status, get_ta_cache_info, wsfe_dummy
 from app.auth import get_client_ip, hash_password, log_audit, require_csrf, require_roles
-from app.config import ALLOWED_IMAGE_EXTS, ALLOWED_IMAGE_MIMES, BACKUPS_DIR, DB_PATH, MAX_UPLOAD_BYTES, UPLOADS_DIR
+from app.config import ALLOWED_IMAGE_EXTS, ALLOWED_IMAGE_MIMES, ARCA_PROD, BACKUPS_DIR, DB_PATH, MAX_UPLOAD_BYTES, PROD, UPLOADS_DIR
 from app.db import atomic_tx, get_config_map, get_db, now_iso, set_config_val
 from app.money import ZERO, q2
 from app.telegram_notify import send_telegram
@@ -113,7 +113,14 @@ def update_admin_config(
             validated[k] = json.dumps(clean_rec)
         elif k == "arca_modo":
             val = clean_text(v, max_len=20).lower()
-            validated[k] = val if val in ("interno", "mock") else "interno"
+            if val == "produccion" and not (PROD and ARCA_PROD):
+                raise HTTPException(
+                    status_code=400,
+                    detail="El modo producción ARCA está bloqueado mientras PROD=False. Usá interno, mock u homologacion.",
+                )
+            if val not in ("interno", "mock", "homologacion"):
+                raise HTTPException(status_code=400, detail="Modo ARCA inválido (interno, mock u homologacion).")
+            validated[k] = val
         elif k == "ocr_provider":
             val = clean_text(v, max_len=20).lower()
             validated[k] = val if val in ("local", "openai", "openrouter", "gemini") else "local"
@@ -348,6 +355,26 @@ async def restore_backup(
     with get_db() as conn:
         log_audit(conn, user, "admin", "restore_backup", "database", file.filename or "upload", None, {"safety": safety.name}, get_client_ip(request))
     return {"ok": True, "safety_backup": safety.name}
+
+
+@router.post("/arca-test")
+def test_arca_connection(
+    user: Dict = Depends(require_roles("admin")),
+    _csrf: Dict = Depends(require_csrf),
+):
+    with get_db() as conn:
+        cfg = get_config_map(conn)
+    try:
+        dummy = wsfe_dummy()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error conectando con ARCA Homologación (FEDummy): {exc}")
+    ta_info = get_ta_cache_info("wsfe", "homo")
+    return {
+        "ok": True,
+        "dummy": dummy,
+        "ta": ta_info,
+        "arca_status": get_arca_status(cfg),
+    }
 
 
 @router.post("/telegram-test")

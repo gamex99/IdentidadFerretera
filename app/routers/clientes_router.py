@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from app.accounting import asiento_cobranza
 from app.auth import get_client_ip, log_audit, require_csrf, require_roles, require_user
-from app.db import RG5616_COND_IVA_MAP, atomic_tx, get_config_map, get_config_val, get_db, next_number, now_iso, today_iso
+from app.db import RG5616_COND_IVA_MAP, atomic_tx, get_config_map, get_config_val, get_db, next_number, now_iso, require_caja_abierta_hoy, today_iso
 from app.money import D, ZERO, calc_interes_mora, q2
 from app.pdf_service import generate_recibo_pdf
 from app.validators import (
@@ -385,10 +385,8 @@ def registrar_cobranza(
         elif body.incluir_interes_mora:
             interes_mora = q2(aging["interes_mora_sugerido"])
 
-        caja_abierta = conn.execute(
-            "SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        caja_id = caja_abierta["id"] if caja_abierta else None
+        caja_abierta = require_caja_abierta_hoy(conn)
+        caja_id = caja_abierta["id"]
 
         nro_rec = f"REC-{next_number(conn, 'recibo'):06d}"
         cur = conn.execute(

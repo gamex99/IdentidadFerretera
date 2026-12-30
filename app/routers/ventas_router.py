@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -10,9 +11,23 @@ from pydantic import BaseModel
 from app.accounting import asiento_nc, asiento_venta
 from app.arca_adapter import authorize_comprobante
 from app.auth import get_client_ip, log_audit, require_csrf, require_roles, require_user
-from app.db import atomic_tx, get_config_map, get_db, next_number, now_iso, today_iso
-from app.money import D, ZERO, calc_costo_ars, calc_item_totals, calc_percepcion, calc_recargo, q2, q3
+from app.config import TELEGRAM_BOT_TOKEN
+from app.db import (
+    CajaGuardError,
+    TZ_AR,
+    atomic_tx,
+    get_caja_status,
+    get_config_map,
+    get_config_val,
+    get_db,
+    next_number,
+    now_iso,
+    require_caja_abierta_hoy,
+    today_iso,
+)
+from app.money import D, ZERO, calc_costo_ars, calc_item_totals, calc_percepcion, calc_recargo, fmt_ars, q2, q3
 from app.pdf_service import generate_cierre_z_pdf, generate_venta_pdf_80mm, generate_venta_pdf_a4
+from app.telegram_notify import send_telegram
 from app.validators import (
     VALID_UNIDADES,
     VALID_UNIDADES_VENTA,
@@ -133,14 +148,42 @@ def _recalc_caja_totals(conn, caja_id: int) -> Dict[str, Any]:
     return dict(conn.execute("SELECT * FROM caja_turnos WHERE id = ?", (caja_id,)).fetchone())
 
 
+def _caja_payment_breakdown(conn, caja_id: int) -> Dict[str, str]:
+    totals: Dict[str, Decimal] = {}
+    for r in conn.execute(
+        """
+        SELECT vp.medio, vp.monto, vp.recargo_monto
+        FROM venta_pagos vp
+        JOIN ventas v ON v.id = vp.venta_id
+        WHERE v.caja_turno_id = ? AND v.estado = 'confirmada' AND v.tipo IN ('A','B','C','X')
+        """,
+        (caja_id,),
+    ).fetchall():
+        m = str(r["medio"] or "otro").lower()
+        totals[m] = q2(totals.get(m, ZERO) + D(r["monto"]) + D(r["recargo_monto"]))
+    for r in conn.execute(
+        """
+        SELECT rm.medio, rm.monto
+        FROM recibo_medios rm
+        JOIN recibos_cobranza rc ON rc.id = rm.recibo_id
+        WHERE rc.caja_turno_id = ? AND rc.estado = 'emitido'
+        """,
+        (caja_id,),
+    ).fetchall():
+        m = str(r["medio"] or "otro").lower()
+        totals[m] = q2(totals.get(m, ZERO) + D(r["monto"]))
+    return {k: str(v) for k, v in sorted(totals.items()) if v > ZERO}
+
+
 @router.get("/pos/init")
 def pos_init(user: Dict = Depends(require_user)):
     with get_db() as conn:
         cfg = get_config_map(conn)
         cf = conn.execute("SELECT * FROM clientes WHERE nombre = 'Consumidor Final' LIMIT 1").fetchone()
         cuentas = [dict(r) for r in conn.execute("SELECT * FROM cuentas_tesoreria WHERE activo = 1 ORDER BY id").fetchall()]
-        caja = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
-        caja_dict = _recalc_caja_totals(conn, caja["id"]) if caja else None
+        st = get_caja_status(conn)
+        caja_dict = _recalc_caja_totals(conn, st["caja"]["id"]) if st["caja"] else None
+        desglose = _caja_payment_breakdown(conn, st["caja"]["id"]) if st["caja"] else {}
         reservados = [
             dict(r)
             for r in conn.execute(
@@ -155,6 +198,11 @@ def pos_init(user: Dict = Depends(require_user)):
         "cliente_default": dict(cf) if cf else None,
         "cuentas_tesoreria": cuentas,
         "caja_abierta": caja_dict,
+        "caja_estado": st["estado"],
+        "caja_es_dia_anterior": st["es_dia_anterior"],
+        "caja_fecha_apertura_ar": st["fecha_apertura_ar"],
+        "hoy_ar": st["hoy_ar"],
+        "desglose_medios": desglose,
         "reservados": reservados,
         "recargos_medios_pago": recargos,
         "pto_vta": int(cfg.get("pto_vta") or 1),
@@ -469,10 +517,14 @@ def create_venta(
             fecha_vto = fecha_vto_override
         else:
             dias_vto = dias_validez if tipo == "PRESUP" else int(cli["dias_plazo"] or 30)
-            fecha_vto = (datetime.now() + timedelta(days=max(0, dias_vto))).strftime("%Y-%m-%d")
+            fecha_vto = (datetime.now(TZ_AR) + timedelta(days=max(0, dias_vto))).strftime("%Y-%m-%d")
 
-        caja = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
-        caja_id = caja["id"] if caja else None
+        if not body.reservar and tipo != "PRESUP":
+            caja = require_caja_abierta_hoy(conn)
+            caja_id = caja["id"]
+        else:
+            caja_row = conn.execute("SELECT id FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
+            caja_id = caja_row["id"] if caja_row else None
 
         cur = conn.execute(
             """
@@ -630,11 +682,26 @@ def create_venta(
         venta_dict = dict(conn.execute("SELECT * FROM ventas WHERE id = ?", (venta_id,)).fetchone())
 
         if is_fiscal_or_sale:
-            arca_res = authorize_comprobante(conn, venta_dict, cfg)
-            conn.execute(
-                "UPDATE ventas SET arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
-                (arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], venta_id),
-            )
+            arca_res = authorize_comprobante(conn, venta_dict, cfg, items=calc_items)
+            if arca_res.get("nro_cbte") and int(arca_res["nro_cbte"]) != int(venta_dict["nro_cbte"]):
+                real_nro = int(arca_res["nro_cbte"])
+                real_num_comp = f"{tipo}-{pto_vta:04d}-{real_nro:08d}"
+                conn.execute(
+                    "UPDATE ventas SET nro_cbte = ?, numero_completo = ?, arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
+                    (real_nro, real_num_comp, arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], venta_id),
+                )
+                conn.execute(
+                    "INSERT INTO numeradores (clave, ultimo_numero) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET ultimo_numero = MAX(ultimo_numero, excluded.ultimo_numero)",
+                    (num_key, real_nro),
+                )
+                venta_dict["nro_cbte"] = real_nro
+                venta_dict["numero_completo"] = real_num_comp
+                numero_completo = real_num_comp
+            else:
+                conn.execute(
+                    "UPDATE ventas SET arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
+                    (arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], venta_id),
+                )
             venta_dict["arca_estado"] = arca_res["arca_estado"]
             venta_dict["cae"] = arca_res["cae"]
             venta_dict["cae_vto"] = arca_res["cae_vto"]
@@ -880,8 +947,12 @@ def devolucion_o_nc(
         nro = next_number(conn, f"cbte_NC_{pto_vta}")
         num_nc = f"NC-{pto_vta:04d}-{nro:08d}"
         ext_ref = f"NC-{secrets.token_hex(8)}"
-        caja = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
-        caja_id = caja["id"] if caja else None
+        if body.destino == "efectivo":
+            caja = require_caja_abierta_hoy(conn)
+            caja_id = caja["id"]
+        else:
+            caja = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
+            caja_id = caja["id"] if caja else None
 
         cur = conn.execute(
             """
@@ -935,7 +1006,7 @@ def devolucion_o_nc(
             )
         elif body.destino == "voucher":
             v_cod = f"VCH-{secrets.token_hex(4).upper()}"
-            v_vto = (datetime.now() + timedelta(days=90)).strftime("%Y-%m-%d")
+            v_vto = (datetime.now(TZ_AR) + timedelta(days=90)).strftime("%Y-%m-%d")
             conn.execute(
                 """
                 INSERT INTO vouchers (codigo, cliente_id, monto_original, saldo_disponible, origen_venta_id, fecha_emision, fecha_vto, estado, observaciones, created_at)
@@ -969,12 +1040,23 @@ def devolucion_o_nc(
                 _recalc_caja_totals(conn, caja_id)
 
         nc_dict = dict(conn.execute("SELECT * FROM ventas WHERE id = ?", (nc_id,)).fetchone())
-        arca_res = authorize_comprobante(conn, nc_dict, cfg, dict(orig))
-        conn.execute(
-            "UPDATE ventas SET arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
-            (arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], nc_id),
-        )
-        nc_dict.update(arca_res)
+        arca_res = authorize_comprobante(conn, nc_dict, cfg, dict(orig), items=nc_items)
+        if arca_res.get("nro_cbte") and int(arca_res["nro_cbte"]) != int(nc_dict["nro_cbte"]):
+            real_nro = int(arca_res["nro_cbte"])
+            real_num_nc = f"NC-{pto_vta:04d}-{real_nro:08d}"
+            conn.execute(
+                "UPDATE ventas SET nro_cbte = ?, numero_completo = ?, arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
+                (real_nro, real_num_nc, arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], nc_id),
+            )
+            nc_dict["nro_cbte"] = real_nro
+            nc_dict["numero_completo"] = real_num_nc
+            num_nc = real_num_nc
+        else:
+            conn.execute(
+                "UPDATE ventas SET arca_estado = ?, cae = ?, cae_vto = ? WHERE id = ?",
+                (arca_res["arca_estado"], arca_res["cae"], arca_res["cae_vto"], nc_id),
+            )
+        nc_dict.update({k: arca_res[k] for k in ("arca_estado", "cae", "cae_vto") if k in arca_res})
         asiento_nc(conn, nc_dict, nc_items, body.destino, user["id"])
         log_audit(conn, user, "ventas", "devolucion_nc", "ventas", nc_id, {"orig": orig["id"]}, {"nc": num_nc, "total": str(total_nc)}, get_client_ip(request))
 
@@ -1035,23 +1117,34 @@ def venta_pdf(venta_id: int, formato: str, user: Dict = Depends(require_user)):
 @router.get("/caja/actual")
 def caja_actual(user: Dict = Depends(require_user)):
     with get_db() as conn:
-        turno = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
+        st = get_caja_status(conn)
         movs = []
         turno_dict = None
-        if turno:
-            turno_dict = _recalc_caja_totals(conn, turno["id"])
+        desglose = {}
+        if st["caja"]:
+            turno_dict = _recalc_caja_totals(conn, st["caja"]["id"])
+            desglose = _caja_payment_breakdown(conn, st["caja"]["id"])
             movs = [
                 dict(r)
                 for r in conn.execute(
                     "SELECT * FROM caja_movimientos WHERE caja_turno_id = ? ORDER BY id DESC LIMIT 100",
-                    (turno["id"],),
+                    (st["caja"]["id"],),
                 ).fetchall()
             ]
         historial = [
             dict(r)
             for r in conn.execute("SELECT * FROM caja_turnos ORDER BY id DESC LIMIT 20").fetchall()
         ]
-    return {"caja_abierta": turno_dict, "movimientos": movs, "historial": historial}
+    return {
+        "caja_abierta": turno_dict,
+        "caja_estado": st["estado"],
+        "caja_es_dia_anterior": st["es_dia_anterior"],
+        "caja_fecha_apertura_ar": st["fecha_apertura_ar"],
+        "hoy_ar": st["hoy_ar"],
+        "desglose_medios": desglose,
+        "movimientos": movs,
+        "historial": historial,
+    }
 
 
 @router.post("/caja/abrir")
@@ -1065,9 +1158,20 @@ def caja_abrir(
     monto = q2(parse_money(body.monto_inicial, field="Fondo inicial", allow_zero=True, default=ZERO))
     obs = clean_text(body.observaciones, field="Observaciones", max_len=250)
     with atomic_tx() as conn:
-        abierta = conn.execute("SELECT id FROM caja_turnos WHERE estado = 'abierta'").fetchone()
-        if abierta:
-            raise HTTPException(status_code=400, detail="Ya existe un turno de caja abierto.")
+        st = get_caja_status(conn)
+        if st["estado"] == "dia_anterior":
+            f_ar = st["fecha_apertura_ar"]
+            raise CajaGuardError(
+                code="CAJA_DIA_ANTERIOR",
+                detail=f"Tenés una caja abierta del {f_ar}. Debés realizar el Cierre Z antes de abrir la caja de hoy.",
+                fecha_apertura=f_ar,
+            )
+        if st["estado"] == "abierta":
+            raise CajaGuardError(
+                code="CAJA_YA_ABIERTA",
+                detail="Ya existe un turno de caja abierto para hoy.",
+                fecha_apertura=st["fecha_apertura_ar"],
+            )
         cur = conn.execute(
             """
             INSERT INTO caja_turnos (usuario_id, usuario_nombre, fecha_apertura, monto_inicial, saldo_teorico, estado, observaciones)
@@ -1076,9 +1180,19 @@ def caja_abrir(
             (user["id"], user["nombre"], now, str(monto), str(monto), obs),
         )
         cid = cur.lastrowid
-        log_audit(conn, user, "caja", "abrir", "caja_turnos", cid, None, {"monto_inicial": str(monto)}, get_client_ip(request))
+        log_audit(
+            conn,
+            user,
+            "caja",
+            "abrir",
+            "caja_turnos",
+            cid,
+            None,
+            {"fecha_apertura": now, "monto_inicial": str(monto), "observaciones": obs},
+            get_client_ip(request),
+        )
         row = conn.execute("SELECT * FROM caja_turnos WHERE id = ?", (cid,)).fetchone()
-    return {"ok": True, "caja": dict(row)}
+    return {"ok": True, "caja": dict(row), "caja_estado": "abierta"}
 
 
 @router.post("/caja/movimiento")
@@ -1088,16 +1202,15 @@ def caja_movimiento(
     user: Dict = Depends(require_user),
     _csrf: Dict = Depends(require_csrf),
 ):
-    if body.tipo not in ("ingreso", "retiro"):
-        raise HTTPException(status_code=400, detail="Tipo debe ser ingreso o retiro.")
+    tipo_mov = (body.tipo or "").strip().lower()
+    if tipo_mov not in ("ingreso", "retiro", "gasto"):
+        raise HTTPException(status_code=400, detail="Tipo debe ser ingreso, retiro o gasto.")
     monto = q2(parse_money(body.monto, field="Importe", allow_zero=False))
     concepto = clean_text(body.concepto, field="Concepto", max_len=200, required=True)
     now = now_iso()
     with atomic_tx() as conn:
-        turno = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
-        if not turno:
-            raise HTTPException(status_code=400, detail="No hay caja abierta. Abrí un turno primero.")
-        if body.tipo == "ingreso":
+        turno = require_caja_abierta_hoy(conn)
+        if tipo_mov == "ingreso":
             nuevo = q2(D(turno["total_ingresos"]) + monto)
             conn.execute("UPDATE caja_turnos SET total_ingresos = ? WHERE id = ?", (str(nuevo), turno["id"]))
         else:
@@ -1108,21 +1221,21 @@ def caja_movimiento(
             INSERT INTO caja_movimientos (caja_turno_id, tipo, medio, monto, concepto, usuario_id, created_at)
             VALUES (?, ?, 'efectivo', ?, ?, ?, ?)
             """,
-            (turno["id"], body.tipo, str(monto), concepto, user["id"], now),
+            (turno["id"], tipo_mov, str(monto), concepto, user["id"], now),
         )
         cta = conn.execute("SELECT id, saldo FROM cuentas_tesoreria WHERE tipo = 'caja' AND activo = 1 ORDER BY id ASC LIMIT 1").fetchone()
         if cta:
-            ns = q2(D(cta["saldo"]) + monto) if body.tipo == "ingreso" else q2(D(cta["saldo"]) - monto)
+            ns = q2(D(cta["saldo"]) + monto) if tipo_mov == "ingreso" else q2(D(cta["saldo"]) - monto)
             conn.execute("UPDATE cuentas_tesoreria SET saldo = ? WHERE id = ?", (str(ns), cta["id"]))
             conn.execute(
                 """
                 INSERT INTO tesoreria_movimientos (cuenta_id, fecha, tipo, monto, saldo_posterior, concepto, referencia_tipo, referencia_id, usuario_id, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, 'caja', ?, ?, ?)
                 """,
-                (cta["id"], now, "ingreso" if body.tipo == "ingreso" else "egreso", str(monto), str(ns), f"Caja {body.tipo}: {concepto}", turno["id"], user["id"], now),
+                (cta["id"], now, "ingreso" if tipo_mov == "ingreso" else "egreso", str(monto), str(ns), f"Caja {tipo_mov}: {concepto}", turno["id"], user["id"], now),
             )
         caja_upd = _recalc_caja_totals(conn, turno["id"])
-        log_audit(conn, user, "caja", body.tipo, "caja_turnos", turno["id"], None, {"monto": str(monto), "concepto": concepto}, get_client_ip(request))
+        log_audit(conn, user, "caja", tipo_mov, "caja_turnos", turno["id"], None, {"monto": str(monto), "concepto": concepto}, get_client_ip(request))
     return {"ok": True, "caja": caja_upd}
 
 
@@ -1136,11 +1249,14 @@ def caja_cerrar(
     now = now_iso()
     contado = q2(parse_money(body.saldo_contado, field="Efectivo contado", allow_zero=True))
     obs = clean_text(body.observaciones, field="Observaciones", max_len=300)
+    tg_enabled = False
+    desglose: Dict[str, str] = {}
     with atomic_tx() as conn:
         turno = conn.execute("SELECT * FROM caja_turnos WHERE estado = 'abierta' ORDER BY id DESC LIMIT 1").fetchone()
         if not turno:
-            raise HTTPException(status_code=400, detail="No hay caja abierta para cerrar.")
+            raise CajaGuardError(code="CAJA_CERRADA", detail="No hay caja abierta para cerrar.")
         calc = _recalc_caja_totals(conn, turno["id"])
+        desglose = _caja_payment_breakdown(conn, turno["id"])
         teorico = q2(calc["saldo_teorico"])
         diff = q2(contado - teorico)
         nro_z = next_number(conn, "cierre_z")
@@ -1154,8 +1270,48 @@ def caja_cerrar(
             (now, str(teorico), str(contado), str(diff), nro_z, obs, turno["id"]),
         )
         row = conn.execute("SELECT * FROM caja_turnos WHERE id = ?", (turno["id"],)).fetchone()
-        log_audit(conn, user, "caja", "cierre_z", "caja_turnos", turno["id"], None, {"nro_z": nro_z, "teorico": str(teorico), "contado": str(contado), "diferencia": str(diff)}, get_client_ip(request))
-    return {"ok": True, "cierre": dict(row)}
+        cierre_dict = dict(row)
+        tg_enabled = get_config_val(conn, "telegram_alerts", "1") == "1"
+        log_audit(
+            conn,
+            user,
+            "caja",
+            "cierre_z",
+            "caja_turnos",
+            turno["id"],
+            {"estado": "abierta", "fecha_apertura": turno["fecha_apertura"]},
+            {
+                "nro_z": nro_z,
+                "fecha_apertura": turno["fecha_apertura"],
+                "fecha_cierre": now,
+                "monto_inicial": str(turno["monto_inicial"]),
+                "teorico": str(teorico),
+                "contado": str(contado),
+                "diferencia": str(diff),
+                "desglose_medios": desglose,
+            },
+            get_client_ip(request),
+        )
+
+    if TELEGRAM_BOT_TOKEN and tg_enabled and os.environ.get("FERRETERIA_TESTING") != "1":
+        try:
+            diff_lbl = "EXACTO" if diff == ZERO else (f"SOBRANTE +{fmt_ars(diff)}" if diff > ZERO else f"FALTANTE {fmt_ars(diff)}")
+            lines = [
+                f"IdentidadFerretera - Cierre Z #{nro_z}",
+                f"Operador: {user['nombre']}",
+                f"Apertura: {cierre_dict['fecha_apertura']} | Cierre: {now}",
+                f"Inicial: {fmt_ars(cierre_dict['monto_inicial'])}",
+                f"Teorico Ef.: {fmt_ars(teorico)} | Contado: {fmt_ars(contado)}",
+                f"Diferencia: {diff_lbl}",
+            ]
+            if desglose:
+                meds = ", ".join(f"{k.upper()}: {fmt_ars(v)}" for k, v in desglose.items())
+                lines.append(f"Medios: {meds}")
+            send_telegram("\n".join(lines))
+        except Exception:
+            pass
+
+    return {"ok": True, "cierre": cierre_dict, "desglose_medios": desglose, "caja_estado": "cerrada"}
 
 
 @router.get("/caja/{turno_id}/cierre-z.pdf")

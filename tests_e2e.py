@@ -18,6 +18,7 @@ TMP_DIR = Path(tempfile.mkdtemp(prefix="ferr_e2e_"))
 os.environ["FERRETERIA_BASE_DIR"] = "/opt/ferreteria"
 os.environ["FERRETERIA_DB_PATH"] = str(TMP_DIR / "test_e2e.db")
 os.environ["ADMIN_DEFAULT_PASS"] = "TestAdmin#2026!"
+os.environ["FERRETERIA_TESTING"] = "1"
 
 sys.path.insert(0, "/opt/ferreteria")
 

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import secrets
+import unicodedata
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -356,22 +357,37 @@ def list_productos(
     }
 
 
+def _norm_search(text: Any) -> str:
+    """Lowercase and strip accents/diacritics for accent-insensitive search."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKD", str(text))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return " ".join(s.lower().split())
+
+
 @router.get("/buscar-pos")
 def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_user)):
     raw = clean_text(q, max_len=100)
-    if not raw:
+    norm_q = _norm_search(raw)
+    if not norm_q:
         return {"exact_match": False, "items": []}
-    like = f"%{raw}%"
+    tokens = [t for t in norm_q.split(" ") if t]
+
     with get_db() as conn:
+        # 1. Exact barcode match on producto_presentaciones
         pres_exact = conn.execute(
             """
             SELECT pp.*, p.codigo, p.nombre AS prod_nombre, p.stock, p.stock_minimo,
                    p.precio_l1, p.precio_l2, p.precio_l3, p.iva_alicuota, p.permite_decimal,
-                   u.codigo AS ubicacion_codigo
+                   p.tipo_item, u.codigo AS ubicacion_codigo,
+                   m.nombre AS marca_nombre, c.nombre AS categoria_nombre
             FROM producto_presentaciones pp
             JOIN productos p ON p.id = pp.producto_id
             LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
-            WHERE pp.activo = 1 AND p.activo = 1 AND pp.codigo_barras = ?
+            LEFT JOIN marcas m ON m.id = p.marca_id
+            LEFT JOIN categorias c ON c.id = p.categoria_id
+            WHERE pp.activo = 1 AND p.activo = 1 AND UPPER(pp.codigo_barras) = UPPER(?)
             LIMIT 1
             """,
             (raw,),
@@ -387,12 +403,15 @@ def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_us
                     "presentacion_id": d["id"],
                     "codigo": d["codigo"],
                     "nombre": f"{d['prod_nombre']} [{d['nombre']}]",
+                    "tipo_item": d.get("tipo_item") or "producto",
                     "unidad": d["unidad"],
                     "factor_conversion": str(fac),
                     "permite_decimal": 0,
                     "stock": d["stock"],
                     "stock_minimo": d["stock_minimo"],
                     "ubicacion_codigo": d["ubicacion_codigo"] or "",
+                    "marca_nombre": d["marca_nombre"] or "",
+                    "categoria_nombre": d["categoria_nombre"] or "",
                     "precio_l1": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l1"]) * fac)),
                     "precio_l2": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l2"]) * fac)),
                     "precio_l3": str(q2(p_ovr if p_ovr > ZERO else D(d["precio_l3"]) * fac)),
@@ -401,12 +420,19 @@ def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_us
                 }],
             }
 
+        # 2. Exact match on productos.codigo_barras or productos.codigo
         exact = conn.execute(
             """
-            SELECT p.*, u.codigo AS ubicacion_codigo
+            SELECT p.*, u.codigo AS ubicacion_codigo,
+                   m.nombre AS marca_nombre, c.nombre AS categoria_nombre
             FROM productos p
             LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
-            WHERE p.activo = 1 AND (p.codigo_barras = ? OR UPPER(p.codigo) = UPPER(?))
+            LEFT JOIN marcas m ON m.id = p.marca_id
+            LEFT JOIN categorias c ON c.id = p.categoria_id
+            WHERE p.activo = 1 AND (
+                (p.codigo_barras != '' AND UPPER(p.codigo_barras) = UPPER(?))
+                OR UPPER(p.codigo) = UPPER(?)
+            )
             LIMIT 1
             """,
             (raw, raw),
@@ -424,35 +450,75 @@ def buscar_pos(q: str = Query("", min_length=1), user: Dict = Depends(require_us
             item["presentacion_id"] = None
             item["factor_conversion"] = "1.000"
             item["presentaciones"] = pres
+            item["ubicacion_codigo"] = item.get("ubicacion_codigo") or ""
+            item["marca_nombre"] = item.get("marca_nombre") or ""
+            item["categoria_nombre"] = item.get("categoria_nombre") or ""
             return {"exact_match": True, "items": [item]}
+
+        # 3. Accent-free multi-word AND search across all fields + priority ranking
+        all_pres: Dict[int, List[Dict[str, Any]]] = {}
+        for pr in conn.execute("SELECT * FROM producto_presentaciones WHERE activo = 1").fetchall():
+            pd = dict(pr)
+            all_pres.setdefault(pd["producto_id"], []).append(pd)
 
         rows = conn.execute(
             """
-            SELECT p.*, u.codigo AS ubicacion_codigo
+            SELECT p.*, u.codigo AS ubicacion_codigo,
+                   m.nombre AS marca_nombre, c.nombre AS categoria_nombre
             FROM productos p
             LEFT JOIN ubicaciones u ON u.id = p.ubicacion_id
-            WHERE p.activo = 1 AND (p.codigo LIKE ? OR p.codigo_barras LIKE ? OR p.nombre LIKE ? OR p.codigo_proveedor LIKE ?)
-            ORDER BY p.nombre ASC
-            LIMIT 20
-            """,
-            (like, like, like, like),
+            LEFT JOIN marcas m ON m.id = p.marca_id
+            LEFT JOIN categorias c ON c.id = p.categoria_id
+            WHERE p.activo = 1
+            """
         ).fetchall()
-        results = []
+
+        scored = []
         for r in rows:
-            pres = [
-                dict(pr)
-                for pr in conn.execute(
-                    "SELECT * FROM producto_presentaciones WHERE producto_id = ? AND activo = 1",
-                    (r["id"],),
-                ).fetchall()
-            ]
             d = dict(r)
-            d["producto_id"] = r["id"]
+            pres_list = all_pres.get(d["id"], [])
+            n_cod = _norm_search(d.get("codigo"))
+            n_bar = _norm_search(d.get("codigo_barras"))
+            n_cprov = _norm_search(d.get("codigo_proveedor"))
+            n_nom = _norm_search(d.get("nombre"))
+            n_desc = _norm_search(d.get("descripcion"))
+            n_marca = _norm_search(d.get("marca_nombre"))
+            n_cat = _norm_search(d.get("categoria_nombre"))
+            n_pres = " ".join(
+                f"{_norm_search(pr.get('nombre'))} {_norm_search(pr.get('codigo_barras'))}"
+                for pr in pres_list
+            )
+            primary_hay = f"{n_cod} {n_bar} {n_cprov} {n_nom}"
+            full_hay = f"{primary_hay} {n_desc} {n_marca} {n_cat} {n_pres}"
+
+            if not all(tok in full_hay for tok in tokens):
+                continue
+
+            # Priority: 0=exact code/barcode/cprov, 1=code prefix, 2=name prefix, 3=all tokens in primary, 4=multi-field match
+            if n_cod == norm_q or (n_bar and n_bar == norm_q) or (n_cprov and n_cprov == norm_q):
+                rank = 0
+            elif n_cod.startswith(norm_q) or (n_bar and n_bar.startswith(norm_q)):
+                rank = 1
+            elif n_nom.startswith(norm_q):
+                rank = 2
+            elif all(tok in primary_hay for tok in tokens):
+                rank = 3
+            else:
+                rank = 4
+
+            d["producto_id"] = d["id"]
             d["presentacion_id"] = None
             d["factor_conversion"] = "1.000"
-            d["presentaciones"] = pres
-            results.append(d)
-    return {"exact_match": False, "items": results}
+            d["presentaciones"] = pres_list
+            d["ubicacion_codigo"] = d.get("ubicacion_codigo") or ""
+            d["marca_nombre"] = d.get("marca_nombre") or ""
+            d["categoria_nombre"] = d.get("categoria_nombre") or ""
+            scored.append((rank, n_nom, d))
+
+        scored.sort(key=lambda x: (x[0], x[1]))
+        top_items = [x[2] for x in scored[:15]]
+        exact_hit = bool(scored and scored[0][0] == 0 and len(top_items) == 1)
+    return {"exact_match": exact_hit, "items": top_items}
 
 
 @router.get("/historial-precios")

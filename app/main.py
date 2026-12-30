@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import APP_DIR
-from app.db import init_db
+from app.db import CajaGuardError, init_db
 from app.routers import (
     admin_router,
     auth_router,
@@ -41,6 +41,18 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         errors.append(f"{loc}: {msg}" if loc else msg)
     detail = "Datos inválidos: " + "; ".join(errors[:4])
     return JSONResponse(status_code=422, content={"detail": detail, "errors": errors})
+
+
+@app.exception_handler(CajaGuardError)
+async def caja_guard_error_handler(request: Request, exc: CajaGuardError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "code": exc.code,
+            "fecha_apertura": exc.fecha_apertura,
+        },
+    )
 
 
 @app.exception_handler(ValueError)

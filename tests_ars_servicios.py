@@ -13,6 +13,7 @@ TMP_DIR = Path(tempfile.mkdtemp(prefix="ferr_ars_"))
 os.environ["FERRETERIA_BASE_DIR"] = "/opt/ferreteria"
 os.environ["FERRETERIA_DB_PATH"] = str(TMP_DIR / "test_ars.db")
 os.environ["ADMIN_DEFAULT_PASS"] = "ArsAdmin#2026!"
+os.environ["FERRETERIA_TESTING"] = "1"
 
 sys.path.insert(0, "/opt/ferreteria")
 
@@ -27,6 +28,7 @@ def run_tests():
         r = client.post("/api/auth/login", json={"username": "admin", "password": "ArsAdmin#2026!"})
         assert r.status_code == 200, r.text
         H = {"X-CSRF-Token": r.json()["csrf_token"]}
+        assert client.post("/api/caja/abrir", headers=H, json={"monto_inicial": "5000.00", "observaciones": "Turno test ARS"}).status_code == 200
 
         print("[1/6] Testing catalog Servicio (no stock, excluded from alerts & inventario)...")
         serv = client.post("/api/productos", headers=H, json={
@@ -170,14 +172,66 @@ def run_tests():
         }).status_code == 400
         print("  OK validaciones negativas (cero 500)")
 
-        print("[6/6] Verifying zero stray USD labels on operational UI pages...")
+        print("[6/7] Verifying zero stray USD labels on operational UI pages...")
         for pg in ["/dashboard", "/pos", "/pos-movil", "/productos", "/compras", "/compras/escanear", "/inventario", "/admin"]:
             resp = client.get(pg)
             assert resp.status_code == 200, pg
             assert "Cotización USD" not in resp.text and "Cotización Dólar" not in resp.text and "USD:" not in resp.text, f"Found USD label in {pg}"
         print("  OK cero textos USD en pantallas operativas")
 
-    print("\nALL ARS + SERVICIOS + MANUAL ITEMS TESTS PASSED 100%!")
+        print("[7/7] Testing accent-free multi-word ranked POS search & IVA 0% manual service...")
+        # Create test products with accents, numbers, brands & categories
+        r_p1 = client.post("/api/productos", headers=H, json={
+            "codigo": "TOR-35M", "codigo_barras": "7798880000351", "nombre": "Tornillo Madera Autoperforante 35mm",
+            "unidad": "U", "stock": "100", "costo_neto": "10", "precio_l1": "25", "iva_alicuota": "21",
+        })
+        assert r_p1.status_code == 200, r_p1.text
+        r_p2 = client.post("/api/productos", headers=H, json={
+            "codigo": "CAB-25E", "codigo_barras": "7798880000252", "nombre": "Cable Unipolar 2.5mm Eléctrico Normalizado",
+            "unidad": "M", "permite_decimal": 1, "stock": "200", "costo_neto": "400", "precio_l1": "850", "iva_alicuota": "21",
+        })
+        assert r_p2.status_code == 200, r_p2.text
+        r_p3 = client.post("/api/productos", headers=H, json={
+            "codigo": "CLA-2P", "nombre": "Clavo Punta París 2 Pulgadas",
+            "unidad": "KG", "permite_decimal": 1, "stock": "50", "costo_neto": "1200", "precio_l1": "2400", "iva_alicuota": "21",
+        })
+        assert r_p3.status_code == 200, r_p3.text
+
+        # Multi-word out-of-order search
+        s1 = client.get("/api/productos/buscar-pos?q=tornillo%2035%20madera").json()
+        assert any(it["codigo"] == "TOR-35M" for it in s1["items"]), s1
+        # Accent-free + decimal search
+        s2 = client.get("/api/productos/buscar-pos?q=cable%202.5%20electrico").json()
+        assert any(it["codigo"] == "CAB-25E" for it in s2["items"]), s2
+        # Accent-free clavo paris 2
+        s3 = client.get("/api/productos/buscar-pos?q=clavo%20paris%202").json()
+        assert any(it["codigo"] == "CLA-2P" for it in s3["items"]), s3
+        # Exact barcode match has exact_match=True and ranks #1
+        s_ex = client.get("/api/productos/buscar-pos?q=7798880000252").json()
+        assert s_ex["exact_match"] is True and s_ex["items"][0]["codigo"] == "CAB-25E", s_ex
+        # Prefix code priority
+        s_pre = client.get("/api/productos/buscar-pos?q=CAB-25").json()
+        assert s_pre["items"][0]["codigo"] == "CAB-25E", s_pre
+        assert len(s_pre["items"]) <= 15
+
+        # Manual service with IVA 0% stays 0%
+        v0 = client.post("/api/ventas", headers=H, json={
+            "tipo": "B",
+            "items": [{
+                "producto_id": None, "es_servicio": True, "codigo": "SERV",
+                "descripcion": "Servicio exento / sin IVA 0%", "unidad": "SERV",
+                "cantidad": "1", "precio_unitario": "5000.00", "iva_alicuota": "0",
+            }],
+            "pagos": [{"medio": "efectivo", "monto": "5000.00"}],
+        })
+        assert v0.status_code == 200, v0.text
+        v0_det = client.get(f"/api/ventas/{v0.json()['venta']['id']}").json()
+        assert v0_det["venta"]["concepto_arca"] == 2
+        assert v0_det["items"][0]["iva_alicuota"] == "0" or float(v0_det["items"][0]["iva_alicuota"]) == 0.0
+        assert float(v0_det["venta"]["iva_contenido"]) == 0.0
+        print("  OK busqueda multi-palabra sin acentos + prioridad + servicio manual IVA 0%")
+
+    print("\nALL ARS + SERVICIOS + MANUAL ITEMS + SMART SEARCH TESTS PASSED 100%!")
 
 
 if __name__ == "__main__":

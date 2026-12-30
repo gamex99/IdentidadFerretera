@@ -21,6 +21,7 @@ TMP_DIR = Path(tempfile.mkdtemp(prefix="ferr_ext_"))
 os.environ["FERRETERIA_BASE_DIR"] = "/opt/ferreteria"
 os.environ["FERRETERIA_DB_PATH"] = str(TMP_DIR / "test_ext.db")
 os.environ["ADMIN_DEFAULT_PASS"] = "ExtAdmin#2026!"
+os.environ["FERRETERIA_TESTING"] = "1"
 
 sys.path.insert(0, "/opt/ferreteria")
 
@@ -127,6 +128,9 @@ def run_all():
         assert client.post("/api/productos", headers=H_ADM, json={"codigo": "BAD-IVA", "nombre": "X", "iva_alicuota": "15"}).status_code == 400
         assert client.post("/api/productos", headers=H_ADM, json={"codigo": "BAD-NEG", "nombre": "X", "costo_neto": "-50"}).status_code == 400
         assert client.post("/api/productos", headers=H_ADM, json={"codigo": "BAD-MGN", "nombre": "X", "margen_l1": "1500"}).status_code == 400
+
+        # Open today's caja so subsequent validation/concurrency sale tests run with active daily shift
+        assert client.post("/api/caja/abrir", headers=H_ADM, json={"monto_inicial": "10000.00", "observaciones": "Turno QA"}).status_code == 200
 
         # Valid integer product & decimal product
         p_int = client.post("/api/productos", headers=H_ADM, json={
@@ -338,7 +342,94 @@ def run_all():
             f.unlink(missing_ok=True)
         print("  OK /compras/escanear photo + PDF + auto-match + stock + 600 perms + RBAC")
 
-        print("[6/6] All extended checks completed cleanly!")
+        print("[6/7] Testing mandatory daily Caja guards (closed 409, stale day CAJA_DIA_ANTERIOR, Cierre Z relock)...")
+        from app.db import get_db as _get_db
+        # Close currently open shift first -> must return 200 and relock ventas
+        cz0 = client.post("/api/caja/cerrar", headers=H_ADM, json={"saldo_contado": "10000.00", "observaciones": "Cierre previo QA"})
+        assert cz0.status_code == 200, cz0.text
+        assert cz0.json()["caja_estado"] == "cerrada"
+
+        # 6A. With caja CLOSED -> venta, cobranza, movimiento & devolucion efectivo return 409 CAJA_CERRADA
+        r_v_closed = client.post("/api/ventas", headers=H_ADM, json={
+            "tipo": "B", "items": [{"producto_id": p_int["id"], "cantidad": "1"}],
+            "pagos": [{"medio": "efectivo", "monto": "1500.00"}],
+        })
+        assert r_v_closed.status_code == 409 and r_v_closed.json().get("code") == "CAJA_CERRADA", (r_v_closed.status_code, r_v_closed.text)
+
+        r_cob_closed = client.post("/api/clientes/cobranzas", headers=H_ADM, json={
+            "cliente_id": cli_id, "medios": [{"medio": "efectivo", "monto": "100.00"}],
+        })
+        assert r_cob_closed.status_code == 409 and r_cob_closed.json().get("code") == "CAJA_CERRADA", (r_cob_closed.status_code, r_cob_closed.text)
+
+        r_mov_closed = client.post("/api/caja/movimiento", headers=H_ADM, json={
+            "tipo": "retiro", "monto": "500.00", "concepto": "Retiro con caja cerrada",
+        })
+        assert r_mov_closed.status_code == 409 and r_mov_closed.json().get("code") == "CAJA_CERRADA", (r_mov_closed.status_code, r_mov_closed.text)
+
+        # Presupuestos MUST still be allowed with caja closed!
+        r_pres_ok = client.post("/api/ventas", headers=H_ADM, json={
+            "tipo": "PRESUP", "items": [{"producto_id": p_int["id"], "cantidad": "1"}], "pagos": [],
+        })
+        assert r_pres_ok.status_code == 200, r_pres_ok.text
+
+        # 6B. Open caja today -> cannot open a second simultaneous caja (409 CAJA_YA_ABIERTA)
+        r_open = client.post("/api/caja/abrir", headers=H_ADM, json={"monto_inicial": "2000.00", "observaciones": "Turno hoy"})
+        assert r_open.status_code == 200, r_open.text
+        open_id = r_open.json()["caja"]["id"]
+        r_open2 = client.post("/api/caja/abrir", headers=H_ADM, json={"monto_inicial": "0.00"})
+        assert r_open2.status_code == 409 and r_open2.json().get("code") == "CAJA_YA_ABIERTA", (r_open2.status_code, r_open2.text)
+
+        # Operations enabled while open today
+        r_v_ok = client.post("/api/ventas", headers=H_ADM, json={
+            "tipo": "B", "cliente_id": cli_id, "items": [{"producto_id": p_int["id"], "cantidad": "1"}],
+            "pagos": [{"medio": "cta_cte", "monto": "1500.00"}],
+        })
+        assert r_v_ok.status_code == 200, r_v_ok.text
+        r_cob_ok = client.post("/api/clientes/cobranzas", headers=H_ADM, json={
+            "cliente_id": cli_id, "medios": [{"medio": "efectivo", "monto": "500.00"}],
+        })
+        assert r_cob_ok.status_code == 200, r_cob_ok.text
+        r_mov_ok = client.post("/api/caja/movimiento", headers=H_ADM, json={
+            "tipo": "retiro", "monto": "100.00", "concepto": "Gasto flete",
+        })
+        assert r_mov_ok.status_code == 200, r_mov_ok.text
+
+        # 6C. Simulate open shift from YESTERDAY -> blocks venta, cobranza & abrir with 409 CAJA_DIA_ANTERIOR
+        with _get_db() as _c:
+            _c.execute("UPDATE caja_turnos SET fecha_apertura = '2025-01-15 09:00:00' WHERE id = ?", (open_id,))
+
+        init_stale = client.get("/api/pos/init").json()
+        assert init_stale["caja_estado"] == "dia_anterior" and init_stale["caja_es_dia_anterior"] is True, init_stale
+        assert init_stale["caja_fecha_apertura_ar"] == "15/01/2025", init_stale
+
+        r_v_stale = client.post("/api/ventas", headers=H_ADM, json={
+            "tipo": "B", "items": [{"producto_id": p_int["id"], "cantidad": "1"}],
+            "pagos": [{"medio": "efectivo", "monto": "1500.00"}],
+        })
+        assert r_v_stale.status_code == 409 and r_v_stale.json().get("code") == "CAJA_DIA_ANTERIOR", (r_v_stale.status_code, r_v_stale.text)
+
+        r_open_stale = client.post("/api/caja/abrir", headers=H_ADM, json={"monto_inicial": "0.00"})
+        assert r_open_stale.status_code == 409 and r_open_stale.json().get("code") == "CAJA_DIA_ANTERIOR", (r_open_stale.status_code, r_open_stale.text)
+
+        # 6D. Execute Cierre Z on stale shift -> succeeds, returns PDF, logs audit & relocks ventas (409)
+        cz_stale = client.post("/api/caja/cerrar", headers=H_ADM, json={"saldo_contado": "2400.00", "observaciones": "Cierre vencido"})
+        assert cz_stale.status_code == 200, cz_stale.text
+        z_id = cz_stale.json()["cierre"]["id"]
+        z_pdf = client.get(f"/api/caja/{z_id}/cierre-z.pdf")
+        assert z_pdf.status_code == 200 and z_pdf.content.startswith(b"%PDF"), "Invalid Cierre Z PDF"
+
+        r_v_after_z = client.post("/api/ventas", headers=H_ADM, json={
+            "tipo": "B", "items": [{"producto_id": p_int["id"], "cantidad": "1"}],
+            "pagos": [{"medio": "efectivo", "monto": "1500.00"}],
+        })
+        assert r_v_after_z.status_code == 409 and r_v_after_z.json().get("code") == "CAJA_CERRADA", r_v_after_z.text
+
+        with _get_db() as _c:
+            aud_cnt = _c.execute("SELECT COUNT(*) AS c FROM auditoria WHERE modulo='caja' AND accion IN ('abrir','cierre_z')").fetchone()["c"]
+            assert aud_cnt >= 4, f"Expected audit logs for caja abrir/cierre_z, got {aud_cnt}"
+        print("  OK bloqueo diario de caja (409 cerrada / Presup OK / CAJA_DIA_ANTERIOR / Cierre Z + PDF + re-bloqueo + auditoria)")
+
+        print("[7/7] All extended checks completed cleanly!")
     print("\nALL EXTENDED & NEGATIVE E2E TESTS PASSED 100%!")
 
 

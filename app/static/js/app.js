@@ -72,6 +72,52 @@ window.ERP = (() => {
       .replace(/'/g, '&#39;');
   }
 
+  function normalizeText(val) {
+    if (val === null || val === undefined) return '';
+    return String(val)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
+
+  function highlightMatch(text, query) {
+    const raw = String(text === null || text === undefined ? '' : text);
+    const tokens = normalizeText(query).split(/\s+/).filter((t) => t.length >= 1);
+    if (!tokens.length || !raw) return escapeHtml(raw);
+
+    // Build mapping from accent-stripped string indices back to original char indices
+    const chars = Array.from(raw);
+    let norm = '';
+    const mapIdx = [];
+    for (let i = 0; i < chars.length; i++) {
+      const stripped = chars[i].normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      for (let k = 0; k < stripped.length; k++) {
+        norm += stripped[k];
+        mapIdx.push(i);
+      }
+    }
+    const marks = new Array(chars.length).fill(false);
+    tokens.forEach((tok) => {
+      let pos = 0;
+      while ((pos = norm.indexOf(tok, pos)) !== -1) {
+        for (let j = pos; j < pos + tok.length && j < mapIdx.length; j++) {
+          marks[mapIdx[j]] = true;
+        }
+        pos += tok.length;
+      }
+    });
+
+    let out = '';
+    let inMark = false;
+    for (let i = 0; i < chars.length; i++) {
+      if (marks[i] && !inMark) { out += '<mark class="pos-hl">'; inMark = true; }
+      else if (!marks[i] && inMark) { out += '</mark>'; inMark = false; }
+      out += escapeHtml(chars[i]);
+    }
+    if (inMark) out += '</mark>';
+    return out;
+  }
+
   function fmtArs(val, sym = '$') {
     const n = Number(val || 0);
     if (Number.isNaN(n)) return `${sym} 0,00`;
@@ -134,11 +180,17 @@ window.ERP = (() => {
     const ct = res.headers.get('content-type') || '';
     if (!res.ok) {
       let detail = `Error HTTP ${res.status}`;
+      let payload = {};
       if (ct.includes('application/json')) {
-        const j = await res.json().catch(() => ({}));
-        detail = j.detail || detail;
+        payload = await res.json().catch(() => ({}));
+        if (typeof payload.detail === 'string' && payload.detail) detail = payload.detail;
+        else if (payload.detail && typeof payload.detail === 'object' && payload.detail.message) detail = payload.detail.message;
       }
-      throw new Error(detail);
+      const err = new Error(detail);
+      err.status = res.status;
+      err.code = payload.code || (payload.detail && payload.detail.code) || '';
+      err.payload = payload;
+      throw err;
     }
     if (ct.includes('application/json')) return res.json();
     return res;
@@ -584,6 +636,8 @@ window.ERP = (() => {
     setCsrf,
     previewPdf,
     escapeHtml,
+    normalizeText,
+    highlightMatch,
     fmtArs,
     fmtQty,
     debounce,

@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261229d">
   <style>
     html, body { overflow-x: hidden; background: var(--bg); }
     .m-shell { max-width: 680px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding-bottom: 76px; }
@@ -62,15 +62,17 @@
         <a href="/dashboard" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff">ERP</a>
         <a href="/pos" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff">PC</a>
         <strong style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ brand_name or 'IdentidadFerretera' }}</strong>
+        <span class="badge badge-blue" style="font-size:9.5px;padding:1px 5px">{{ 'HOMOLOGACIÓN' if arca_modo == 'homologacion' else arca_modo|upper }}</span>
       </div>
       <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="badge badge-slate" id="m-caja-badge" style="border:none;cursor:pointer;font-size:10.5px" onclick="onMobileCajaBadgeClick()">Caja...</button>
         <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" id="m-user-btn" onclick="openMobileSwitch()">{{ user.nombre.split()[0] }}</button>
         <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff" onclick="ERP.toggleTheme()">Tema</button>
       </div>
     </div>
     <div class="m-pill-row">
       <button type="button" class="btn btn-xs" style="background:#1E293B;border-color:#334155;color:#fff;justify-content:flex-start;overflow:hidden;text-overflow:ellipsis" id="m-cli-btn" onclick="openCliSheet()">Consumidor Final</button>
-      <select id="m-tipo" class="select select-sm" style="background:#1E293B;border-color:#334155;color:#fff;font-weight:700" onchange="renderMobileCart()">
+      <select id="m-tipo" class="select select-sm" style="background:#1E293B;border-color:#334155;color:#fff;font-weight:700" onchange="renderMobileCart();applyMobileCajaState()">
         <option value="B">Fact. B</option>
         <option value="A">Fact. A</option>
         <option value="C">Fact. C</option>
@@ -177,6 +179,14 @@
       </div>
     </div>
 
+    <div id="m-cob-caja-warn" class="card" style="display:none;background:var(--red-soft);border-color:var(--red);font-size:13px">
+      <strong id="m-cob-caja-msg" style="color:var(--red)">Caja CERRADA</strong>
+      <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm btn-success" id="m-cob-caja-act" onclick="onMobileCajaBadgeClick()">Abrir Caja</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('m-tipo').value='PRESUP';renderMobileCart();refreshCobroMobile()">Cambiar a Presupuesto</button>
+      </div>
+    </div>
+
     <button type="button" id="m-btn-emitir" class="btn btn-success m-touch-btn" style="font-size:16px;width:100%" onclick="submitMobileVenta(this)">
       Confirmar y Emitir
     </button>
@@ -255,24 +265,26 @@
 
 <!-- MODAL SERVICIO / MANUAL MOVIL -->
 <div id="modal-m-manual" class="modal-backdrop">
-  <div class="modal-box modal-sm">
-    <div class="modal-header"><h3 class="modal-title">+ Servicio / Ítem Manual</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-manual')">&times;</button></div>
-    <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
-      <div class="form-group"><label class="form-label">Descripción * (3 a 250 car.)</label><input id="mm-desc" class="input" data-required="1" maxlength="250" placeholder="Ej: Flete / Corte a medida / Mano de obra"></div>
-      <div class="grid-2">
-        <div class="form-group"><label class="form-label">Tipo</label><select id="mm-tipo" class="select" onchange="document.getElementById('mm-uni').value=this.value==='servicio'?'SERV':'U'"><option value="servicio">Servicio (sin stock)</option><option value="manual">Manual sin stock</option></select></div>
-        <div class="form-group"><label class="form-label">Unidad</label><select id="mm-uni" class="select"><option value="SERV">SERV</option><option value="HS">HS</option><option value="U">U</option><option value="M">M</option><option value="KG">KG</option></select></div>
+  <div class="modal-box">
+    <form id="m-manual-form" novalidate onsubmit="event.preventDefault();addMobileManual()">
+      <div class="modal-header"><h3 class="modal-title">+ Servicio / Ítem Manual</h3><button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-manual')">&times;</button></div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <div class="form-group"><label class="form-label" for="mm-desc">Descripción * (3 a 250 car.)</label><input id="mm-desc" class="input" data-required="1" maxlength="250" placeholder="Ej: Flete / Corte a medida / Mano de obra" autocomplete="off"></div>
+        <div class="grid-2">
+          <div class="form-group"><label class="form-label" for="mm-tipo">Tipo</label><select id="mm-tipo" class="select" onchange="document.getElementById('mm-uni').value=this.value==='servicio'?'SERV':'U'"><option value="servicio">Servicio (sin stock)</option><option value="manual">Manual sin stock</option></select></div>
+          <div class="form-group"><label class="form-label" for="mm-uni">Unidad</label><select id="mm-uni" class="select"><option value="SERV">SERV</option><option value="HS">HS</option><option value="U">U</option><option value="M">M</option><option value="KG">KG</option></select></div>
+        </div>
+        <div class="grid-3">
+          <div class="form-group"><label class="form-label" for="mm-qty">Cant *</label><input id="mm-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" data-required="1"></div>
+          <div class="form-group"><label class="form-label" for="mm-price">Precio ARS *</label><input id="mm-price" type="number" inputmode="decimal" step="0.01" min="0.01" class="input num" data-required="1" placeholder="0.00"></div>
+          <div class="form-group"><label class="form-label" for="mm-iva">IVA</label><select id="mm-iva" class="select"><option value="21">21%</option><option value="10.5">10.5%</option><option value="27">27%</option><option value="0">0%</option></select></div>
+        </div>
       </div>
-      <div class="grid-3">
-        <div class="form-group"><label class="form-label">Cant *</label><input id="mm-qty" type="number" inputmode="decimal" step="any" min="0.001" value="1" class="input num" data-required="1"></div>
-        <div class="form-group"><label class="form-label">Precio ARS *</label><input id="mm-price" type="number" inputmode="decimal" step="0.01" min="0.01" class="input num" data-required="1" placeholder="0.00"></div>
-        <div class="form-group"><label class="form-label">IVA</label><select id="mm-iva" class="select"><option value="21">21%</option><option value="10.5">10.5%</option><option value="27">27%</option><option value="0">0%</option></select></div>
+      <div class="modal-footer">
+        <button type="button" class="btn" onclick="ERP.closeModal('modal-m-manual')">Cancelar</button>
+        <button type="submit" class="btn btn-success m-touch-btn">Agregar al carrito</button>
       </div>
-    </div>
-    <div class="modal-footer">
-      <button type="button" class="btn" onclick="ERP.closeModal('modal-m-manual')">Cancelar</button>
-      <button type="button" class="btn btn-success m-touch-btn" onclick="addMobileManual()">Agregar</button>
-    </div>
+    </form>
   </div>
 </div>
 
@@ -292,6 +304,60 @@
   </div>
 </div>
 
+<!-- MODAL APERTURA DE CAJA MOVIL -->
+<div id="modal-m-caja-abrir" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <form id="m-form-caja-abrir" novalidate onsubmit="event.preventDefault();submitMobileAperturaCaja()">
+      <div class="modal-header"><h3 class="modal-title">Apertura de Caja del Día</h3></div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px">
+        <div class="card" style="padding:10px;background:var(--amber-soft);border-color:var(--amber);font-size:12.5px">
+          <strong>Caja CERRADA.</strong> Abrí el turno de hoy (<span id="m-open-hoy">-</span>) para facturar o cobrar.
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="m-open-monto">Monto Inicial Efectivo (ARS $) *</label>
+          <input id="m-open-monto" type="number" inputmode="decimal" step="0.01" min="0" value="0.00" class="input num" data-required="1">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="m-open-obs">Observación (opcional)</label>
+          <input id="m-open-obs" class="input" maxlength="250" placeholder="Ej: Turno mañana">
+        </div>
+      </div>
+      <div class="modal-footer" style="flex-direction:column;gap:8px;align-items:stretch">
+        <button type="submit" id="m-btn-abrir-go" class="btn btn-success m-touch-btn" style="width:100%">Abrir Caja y Comenzar</button>
+        <div style="display:flex;justify-content:space-between;gap:8px">
+          <a href="/dashboard" class="btn btn-sm">Volver al Menú ERP</a>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="MPOS.aperturaDismissed=true;ERP.closeModal('modal-m-caja-abrir')">Solo Presupuesto / Consulta</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL BLOQUEANTE CAJA DIA ANTERIOR MOVIL -->
+<div id="modal-m-caja-vencida" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header" style="background:var(--red-soft)"><h3 class="modal-title" style="color:var(--red)">Cierre Z Pendiente</h3></div>
+    <div class="modal-body">
+      <p style="margin:0;font-size:13.5px;line-height:1.5">Tenés una caja abierta del <strong id="m-vencida-fecha">--/--/----</strong>. Debés realizar el <strong>Cierre Z</strong> para poder abrir la caja de hoy.</p>
+    </div>
+    <div class="modal-footer" style="justify-content:space-between">
+      <a href="/dashboard" class="btn">Volver al ERP</a>
+      <button type="button" class="btn btn-danger" onclick="ERP.closeModal('modal-m-caja-vencida');openMobileCierreZModal()">Realizar Cierre Z ahora</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL CONTROL / CIERRE Z MOVIL -->
+<div id="modal-m-cierre-z" class="modal-backdrop">
+  <div class="modal-box modal-sm">
+    <div class="modal-header">
+      <h3 class="modal-title">Control de Caja &amp; Cierre Z</h3>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="ERP.closeModal('modal-m-cierre-z')">&times;</button>
+    </div>
+    <div class="modal-body" id="m-cierre-z-body">Cargando...</div>
+  </div>
+</div>
+
 <!-- MODAL RESULTADO VENTA MOVIL -->
 <div id="modal-m-done" class="modal-backdrop">
   <div class="modal-box modal-sm">
@@ -300,21 +366,161 @@
   </div>
 </div>
 
-<script src="/static/js/app.js"></script>
+<script src="/static/js/app.js?v=20261229d"></script>
 <script>
-const MPOS = { cliente: null, cart: [], recargos: {}, medio: 'efectivo', activeProd: null, camStream: null, camTimer: null, userRol: "{{ user.rol }}", cajeroEditaServPrice: true };
+const MPOS = {
+  cliente: null, cart: [], recargos: {}, medio: 'efectivo', activeProd: null,
+  camStream: null, camTimer: null, userRol: "{{ user.rol }}", cajeroEditaServPrice: true,
+  caja: null, cajaEstado: 'cerrada', cajaFechaAr: '', hoyAr: '', aperturaDismissed: false,
+};
 
-async function initMobilePos() {
+function mGetIvaNum(val) {
+  if (val === undefined || val === null || val === '') return 21;
+  const n = Number(val);
+  return Number.isNaN(n) ? 21 : n;
+}
+function mHl(text, q) {
+  return typeof ERP.highlightMatch === 'function' ? ERP.highlightMatch(text, q) : ERP.escapeHtml(text);
+}
+
+async function initMobilePos(autoPromptCaja = true) {
   try {
     const d = await ERP.api('/api/pos/init');
     MPOS.recargos = d.recargos_medios_pago || {};
     MPOS.cajeroEditaServPrice = d.cajero_edita_precio_servicio !== false;
+    MPOS.caja = d.caja_abierta;
+    MPOS.cajaEstado = d.caja_estado || (d.caja_abierta ? 'abierta' : 'cerrada');
+    MPOS.cajaFechaAr = d.caja_fecha_apertura_ar || '';
+    MPOS.hoyAr = d.hoy_ar || '';
+    applyMobileCajaState();
     if (d.cliente_default) setMobileCli(d.cliente_default);
     if (!window.isSecureContext) {
       document.getElementById('cam-https-warn').style.display = 'block';
       document.getElementById('btn-cam-toggle').disabled = true;
     }
+    if (autoPromptCaja) {
+      if (MPOS.cajaEstado === 'dia_anterior') {
+        document.getElementById('m-vencida-fecha').textContent = MPOS.cajaFechaAr;
+        ERP.openModal('modal-m-caja-vencida');
+      } else if (MPOS.cajaEstado === 'cerrada' && !MPOS.aperturaDismissed) {
+        openMobileAperturaModal();
+      }
+    }
   } catch (err) { ERP.toast(err.message, 'error'); }
+}
+
+function applyMobileCajaState() {
+  const b = document.getElementById('m-caja-badge');
+  if (b) {
+    if (MPOS.cajaEstado === 'abierta') {
+      b.textContent = 'Caja OK';
+      b.className = 'badge badge-green';
+    } else if (MPOS.cajaEstado === 'dia_anterior') {
+      b.textContent = 'Caja VENCIDA';
+      b.className = 'badge badge-red';
+    } else {
+      b.textContent = 'Caja CERRADA';
+      b.className = 'badge badge-red';
+    }
+  }
+  const tipo = (document.getElementById('m-tipo') && document.getElementById('m-tipo').value) || 'B';
+  const locked = MPOS.cajaEstado !== 'abierta' && tipo !== 'PRESUP';
+  const emitBtn = document.getElementById('m-btn-emitir');
+  const warn = document.getElementById('m-cob-caja-warn');
+  if (emitBtn) emitBtn.disabled = locked;
+  if (warn) {
+    warn.style.display = locked ? 'block' : 'none';
+    if (locked) {
+      document.getElementById('m-cob-caja-msg').textContent = MPOS.cajaEstado === 'dia_anterior'
+        ? `Caja abierta del ${MPOS.cajaFechaAr}. Realizá el Cierre Z para continuar.`
+        : 'Caja CERRADA. Abrí la caja del día para facturar/cobrar (o cambiá a Presupuesto).';
+      document.getElementById('m-cob-caja-act').textContent = MPOS.cajaEstado === 'dia_anterior' ? 'Realizar Cierre Z' : 'Abrir Caja';
+    }
+  }
+}
+
+function onMobileCajaBadgeClick() {
+  if (MPOS.cajaEstado === 'dia_anterior') {
+    document.getElementById('m-vencida-fecha').textContent = MPOS.cajaFechaAr;
+    ERP.openModal('modal-m-caja-vencida');
+  } else if (MPOS.cajaEstado === 'cerrada') {
+    openMobileAperturaModal();
+  } else {
+    openMobileCierreZModal();
+  }
+}
+
+function openMobileAperturaModal() {
+  document.getElementById('m-open-hoy').textContent = MPOS.hoyAr || 'hoy';
+  document.getElementById('m-open-monto').value = '0.00';
+  document.getElementById('m-open-obs').value = '';
+  if (typeof ERP.clearAllErrors === 'function') ERP.clearAllErrors('modal-m-caja-abrir');
+  ERP.openModal('modal-m-caja-abrir');
+}
+
+async function submitMobileAperturaCaja() {
+  const raw = String(document.getElementById('m-open-monto').value || '').replace(',', '.').trim();
+  const num = Number(raw);
+  if (raw === '' || Number.isNaN(num) || num < 0) { ERP.toast('Monto inicial inválido', 'warning'); return; }
+  const btn = document.getElementById('m-btn-abrir-go');
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/caja/abrir', { method: 'POST', body: { monto_inicial: num.toFixed(2), observaciones: document.getElementById('m-open-obs').value.trim() } });
+      MPOS.caja = res.caja;
+      MPOS.cajaEstado = 'abierta';
+      MPOS.aperturaDismissed = false;
+      ERP.closeModal('modal-m-caja-abrir');
+      applyMobileCajaState();
+      ERP.toast(`Caja abierta (${ERP.fmtArs(res.caja.monto_inicial)})`, 'success');
+    } catch (err) {
+      ERP.toast(err.message, 'error');
+      if (err.code === 'CAJA_DIA_ANTERIOR') { ERP.closeModal('modal-m-caja-abrir'); initMobilePos(true); }
+    }
+  });
+}
+
+async function openMobileCierreZModal() {
+  const body = document.getElementById('m-cierre-z-body');
+  body.innerHTML = 'Cargando...';
+  ERP.openModal('modal-m-cierre-z');
+  try {
+    const d = await ERP.api('/api/caja/actual');
+    MPOS.caja = d.caja_abierta;
+    MPOS.cajaEstado = d.caja_estado || (d.caja_abierta ? 'abierta' : 'cerrada');
+    applyMobileCajaState();
+    if (!d.caja_abierta) {
+      body.innerHTML = '<div class="empty-state">La caja está cerrada.</div><button class="btn btn-success m-touch-btn" style="width:100%" onclick="ERP.closeModal(\'modal-m-cierre-z\');openMobileAperturaModal()">Abrir Caja de Hoy</button>';
+      return;
+    }
+    const c = d.caja_abierta;
+    const des = Object.entries(d.desglose_medios || {}).map(([m, v]) => `<tr><td style="text-transform:uppercase">${ERP.escapeHtml(m)}</td><td class="num tabular"><strong>${ERP.fmtArs(v)}</strong></td></tr>`).join('');
+    body.innerHTML = `
+      ${d.caja_es_dia_anterior ? `<div class="card" style="background:var(--red-soft);border-color:var(--red);color:var(--red);margin-bottom:10px;font-size:12.5px"><strong>Turno del ${ERP.escapeHtml(d.caja_fecha_apertura_ar)}:</strong> cerrá con Cierre Z para abrir hoy.</div>` : ''}
+      <div class="card" style="margin-bottom:10px;background:var(--surface-2)">
+        <div style="display:flex;justify-content:space-between"><span>Fondo Inicial:</span><strong class="tabular">${ERP.fmtArs(c.monto_inicial)}</strong></div>
+        <div style="display:flex;justify-content:space-between;margin-top:4px"><span>Teórico Efectivo:</span><strong class="tabular" style="color:var(--emerald)">${ERP.fmtArs(c.saldo_teorico)}</strong></div>
+      </div>
+      ${des ? `<div class="table-wrap" style="margin-bottom:10px"><table class="tbl"><tbody>${des}</tbody></table></div>` : ''}
+      <div class="form-group"><label class="form-label">Efectivo Contado (ARS $)</label><input id="m-z-contado" type="number" inputmode="decimal" step="0.01" min="0" class="input num" value="${c.saldo_teorico}"></div>
+      <div class="form-group" style="margin-top:8px"><label class="form-label">Observaciones</label><input id="m-z-obs" class="input"></div>
+      <button type="button" id="m-btn-z-go" class="btn btn-danger m-touch-btn" style="margin-top:12px;width:100%" onclick="submitMobileCierreZ()">Confirmar Cierre Z</button>`;
+  } catch (err) { body.innerHTML = ERP.escapeHtml(err.message); }
+}
+
+async function submitMobileCierreZ() {
+  const btn = document.getElementById('m-btn-z-go');
+  await ERP.withLoading(btn, async () => {
+    try {
+      const res = await ERP.api('/api/caja/cerrar', { method: 'POST', body: { saldo_contado: document.getElementById('m-z-contado').value, observaciones: document.getElementById('m-z-obs').value } });
+      MPOS.caja = null;
+      MPOS.cajaEstado = 'cerrada';
+      MPOS.aperturaDismissed = false;
+      applyMobileCajaState();
+      ERP.closeModal('modal-m-cierre-z');
+      ERP.toast(`Cierre Z #${res.cierre.nro_cierre_z} generado. Caja CERRADA.`, 'success', 4500);
+      ERP.previewPdf(`/api/caja/${res.cierre.id}/cierre-z.pdf`, `Cierre Z #${res.cierre.nro_cierre_z}`);
+    } catch (err) { ERP.toast(err.message, 'error'); }
+  });
 }
 
 function setMobileCli(c) {
@@ -348,17 +554,23 @@ async function searchMobile(exactAuto = false) {
   if (!q) { box.innerHTML = '<div class="empty-state">Escribí para buscar artículos...</div>'; return; }
   try {
     const res = await ERP.api(`/api/productos/buscar-pos?q=${encodeURIComponent(q)}`);
-    if (exactAuto && res.exact_match && res.items.length === 1) {
+    if (exactAuto && res.items.length >= 1) {
       addToMobileCart(res.items[0], 1);
       document.getElementById('m-search').value = '';
+      box.innerHTML = '<div class="empty-state">Escribí para buscar artículos...</div>';
       return;
     }
-    box.innerHTML = res.items.map((p, idx) => `
-      <div class="m-card-prod">
+    box.innerHTML = res.items.map((p, idx) => {
+      const esServ = (p.tipo_item || 'producto') === 'servicio';
+      const meta = [p.marca_nombre, p.categoria_nombre].filter(Boolean).join(' · ');
+      const stkTxt = esServ
+        ? '<span class="badge badge-blue" style="font-size:10px;padding:1px 5px">SERV</span>'
+        : `Stk: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>`;
+      return `<div class="m-card-prod">
         <div style="min-width:0;flex:1">
-          <div style="font-weight:700;font-size:14px">${ERP.escapeHtml(p.nombre)}</div>
+          <div style="font-weight:700;font-size:14px">${mHl(p.nombre, q)}</div>
           <div style="font-size:12px;color:var(--text-subtle)">
-            <span class="mono">${ERP.escapeHtml(p.codigo)}</span> · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} · Stk: <strong>${ERP.fmtQty(p.stock)} ${ERP.escapeHtml(p.unidad)}</strong>
+            <span class="mono">${mHl(p.codigo, q)}</span> · Ubic: ${ERP.escapeHtml(p.ubicacion_codigo || '-')} · ${stkTxt}${meta ? ` · ${mHl(meta, q)}` : ''}
           </div>
           <div style="font-weight:800;color:var(--primary);font-size:15px;margin-top:2px" class="tabular">${ERP.fmtArs(getMPrice(p))}</div>
         </div>
@@ -366,7 +578,8 @@ async function searchMobile(exactAuto = false) {
           <button type="button" class="btn btn-sm m-touch-btn" onclick="openQtySheetByIdx(${idx})">Cant/$</button>
           <button type="button" class="btn btn-primary btn-sm m-touch-btn" onclick="quickAddByIdx(${idx})">+1</button>
         </div>
-      </div>`).join('') || '<div class="empty-state">Sin productos encontrados.</div>';
+      </div>`;
+    }).join('') || '<div class="empty-state">Sin productos encontrados.</div>';
     window._mLastResults = res.items;
   } catch (err) { ERP.toast(err.message, 'error'); }
 }
@@ -433,7 +646,7 @@ function addToMobileCart(p, qty) {
     cantidad: Number(qty.toFixed(3)),
     precio_unitario: prices[lista] || p1,
     prices,
-    iva_alicuota: Number(p.iva_alicuota || 21),
+    iva_alicuota: mGetIvaNum(p.iva_alicuota),
   });
   renderMobileCart();
   ERP.toast(`+${ERP.fmtQty(qty)} ${p.nombre}`, 'success', 1800);
@@ -489,24 +702,30 @@ function renderMobileCart() {
 }
 
 function openMobileManualModal() {
-  document.getElementById('mm-desc').value = '';
+  const descEl = document.getElementById('mm-desc');
+  descEl.value = '';
   document.getElementById('mm-tipo').value = 'servicio';
   document.getElementById('mm-uni').value = 'SERV';
   document.getElementById('mm-qty').value = '1';
   document.getElementById('mm-price').value = '';
   document.getElementById('mm-iva').value = '21';
-  ERP.clearAllErrors('modal-m-manual');
+  if (typeof ERP.clearAllErrors === 'function') ERP.clearAllErrors('modal-m-manual');
   ERP.openModal('modal-m-manual');
+  setTimeout(() => { descEl.focus(); descEl.select(); }, 45);
 }
 
 function addMobileManual() {
-  if (!ERP.validateContainer('modal-m-manual')) return;
-  const desc = document.getElementById('mm-desc').value.trim();
-  if (desc.length < 3) { ERP.toast('Descripción mínimo 3 caracteres', 'warning'); return; }
+  if (typeof ERP.validateContainer === 'function' && !ERP.validateContainer('modal-m-manual')) return;
+  const desc = (document.getElementById('mm-desc').value || '').trim();
+  if (desc.length < 3) { ERP.toast('Descripción mínimo 3 caracteres', 'warning'); document.getElementById('mm-desc').focus(); return; }
   const esServ = document.getElementById('mm-tipo').value === 'servicio';
-  const qty = Number(document.getElementById('mm-qty').value || 0);
-  const price = Number(document.getElementById('mm-price').value || 0);
-  if (qty <= 0 || price <= 0) { ERP.toast('Cantidad y precio deben ser > 0', 'warning'); return; }
+  const qty = Number(String(document.getElementById('mm-qty').value || '').replace(',', '.'));
+  const price = Number(String(document.getElementById('mm-price').value || '').replace(',', '.'));
+  const iva = mGetIvaNum(document.getElementById('mm-iva').value);
+  if (Number.isNaN(qty) || qty <= 0 || Number.isNaN(price) || price <= 0) {
+    ERP.toast('Cantidad y precio deben ser mayores a 0', 'warning');
+    return;
+  }
   MPOS.cart.push({
     producto_id: null,
     presentacion_id: null,
@@ -519,11 +738,11 @@ function addMobileManual() {
     cantidad: qty,
     precio_unitario: price,
     prices: null,
-    iva_alicuota: Number(document.getElementById('mm-iva').value || 21),
+    iva_alicuota: iva,
   });
   ERP.closeModal('modal-m-manual');
   renderMobileCart();
-  ERP.toast('Agregado al ticket', 'success', 1600);
+  ERP.toast(`${esServ ? 'Servicio' : 'Ítem manual'} agregado al carrito`, 'success', 1600);
 }
 
 function openMobileEditLine(idx) {
@@ -643,6 +862,7 @@ function refreshCobroMobile() {
   document.getElementById('m-cob-total').textContent = ERP.fmtArs(tot);
   document.getElementById('m-cob-rec-txt').textContent = rec > 0 ? `Incluye recargo ${rpct}% (${ERP.fmtArs(rec)})` : '';
   document.getElementById('m-cob-medios-box').style.display = isNF ? 'none' : 'flex';
+  applyMobileCajaState();
   updateMobileVuelto();
 }
 
@@ -682,7 +902,7 @@ async function submitMobileVenta(btn) {
           unidad: it.unidad,
           cantidad: String(it.cantidad),
           precio_unitario: String(it.precio_unitario),
-          iva_alicuota: String(it.iva_alicuota || 21),
+          iva_alicuota: String(mGetIvaNum(it.iva_alicuota)),
           factor_conversion: String(it.factor_conversion),
         })),
         pagos: isNF ? [] : [{ medio: MPOS.medio, monto: t.sub.toFixed(2) }],
@@ -704,7 +924,10 @@ async function submitMobileVenta(btn) {
           <button class="btn m-touch-btn" onclick="ERP.closeModal('modal-m-done');switchMobileTab('buscar')">Nueva Venta</button>
         </div>`;
       ERP.openModal('modal-m-done');
-    } catch (err) { ERP.toast(err.message, 'error'); }
+    } catch (err) {
+      ERP.toast(err.message, 'error');
+      if (err.code === 'CAJA_CERRADA' || err.code === 'CAJA_DIA_ANTERIOR') initMobilePos(true);
+    }
   });
 }
 
@@ -743,13 +966,16 @@ async function submitMobileSwitch(btn) {
       document.getElementById('m-user-btn').textContent = res.user.nombre.split(' ')[0];
       ERP.closeModal('modal-m-sw');
       ERP.toast(`Operador: ${res.user.nombre}`, 'success');
-    } catch (err) { ERP.toast(err.message, 'error'); }
+    } catch (err) {
+      ERP.toast(err.message, 'error');
+      if (err.code === 'CAJA_CERRADA' || err.code === 'CAJA_DIA_ANTERIOR') initMobilePos(true);
+    }
   });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   initMobilePos();
-  document.getElementById('m-search').addEventListener('input', ERP.debounce(() => searchMobile(false), 200));
+  document.getElementById('m-search').addEventListener('input', ERP.debounce(() => searchMobile(false), 120));
   document.getElementById('m-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchMobile(true); } });
   document.getElementById('m-cli-q').addEventListener('input', ERP.debounce(e => loadCliSheet(e.target.value), 200));
   document.getElementById('m-bt-scan').addEventListener('keydown', e => {
